@@ -3,7 +3,9 @@ package onec
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 )
 
@@ -45,6 +47,25 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("1C %d %s: %s", e.StatusCode, e.Code, e.Message)
 	}
 	return fmt.Sprintf("1C %d %s", e.StatusCode, e.Code)
+}
+
+// HTTPStatusError — не-2xx ответ 1С без структурированного тела {error, message}.
+type HTTPStatusError struct {
+	StatusCode int
+	Body       string
+}
+
+// Error возвращает статус и тело ответа 1С.
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("1C returned status %d: %s", e.StatusCode, e.Body)
+}
+
+// IsNotImplemented сообщает, что 1С ответила голым 404 — эндпойнт в базе не опубликован.
+// Структурированный 404 ({error, message}) сюда не относится: это ответ самой 1С, и считать
+// его «проверки нет» значило бы пропускать отозванных пользователей.
+func IsNotImplemented(err error) bool {
+	var stErr *HTTPStatusError
+	return errors.As(err, &stErr) && stErr.StatusCode == http.StatusNotFound
 }
 
 type ResolveRequest struct {
@@ -768,10 +789,27 @@ type AuthVerifyRequest struct {
 
 // AuthVerifyResponse — ответ 1С при валидном ключе. sub — UUID учётной записи MCP,
 // scopes — список OAuth-скоупов в каноническом строковом формате.
+//
+// key_version — непрозрачная метка текущего ключа учётки, меняется при его перевыпуске.
+// Необязательна; без неё перевыпуск ключа не отзывает выданные сессии.
 type AuthVerifyResponse struct {
-	Sub    string   `json:"sub"`
-	Name   string   `json:"name"`
-	Scopes []string `json:"scopes"`
+	Sub        string   `json:"sub"`
+	Name       string   `json:"name"`
+	Scopes     []string `json:"scopes"`
+	KeyVersion string   `json:"key_version,omitempty"`
+}
+
+// AuthStatusRequest — тело POST /mcp/auth/status к 1С.
+type AuthStatusRequest struct {
+	Sub string `json:"sub"`
+}
+
+// AuthStatusResponse — текущее состояние учётки MCP. Неизвестный sub — active=false, не 404.
+type AuthStatusResponse struct {
+	Sub        string   `json:"sub"`
+	Active     bool     `json:"active"`
+	Scopes     []string `json:"scopes"`
+	KeyVersion string   `json:"key_version,omitempty"`
 }
 
 // SchemaFacets — грани схемы одного инструмента, которые профиль базы просит вырезать

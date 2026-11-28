@@ -117,6 +117,7 @@ func (s *Server) authorizePOST(w http.ResponseWriter, r *http.Request) {
 		Sub:                 user.Sub,
 		Scope:               allowedScope,
 		Resource:            s.resource(),
+		KeyVersion:          user.KeyVersion,
 		ExpiresAt:           now.Add(s.cfg.AuthCodeTTL),
 	}
 	if err := s.storage.CreateAuthCode(r.Context(), authCode); err != nil {
@@ -193,6 +194,9 @@ func (s *Server) validateAuthorizeParams(r *http.Request, req authorizeRequest) 
 	return client, nil
 }
 
+// devSub — sub пользователя, вошедшего dev-ключом базы.
+const devSub = "dev-user"
+
 // verifyAccessKey проверяет введённый на форме ключ. Сначала dev-ключ базы, если он задан:
 // это осознанный обход 1С, чтобы можно было поднять базу до того, как настроен /mcp/auth/verify.
 // Проверять его вторым бессмысленно — VerifyKey задан всегда, и до fallback дело бы не дошло.
@@ -204,7 +208,7 @@ func (s *Server) verifyAccessKey(ctx context.Context, key string) (*UserInfo, er
 		subtle.ConstantTimeCompare([]byte(key), []byte(s.cfg.DevAccessKey)) == 1 {
 		s.logger.Warn("oauth.login.dev_key_used", "tenant", s.cfg.Tenant)
 		return &UserInfo{
-			Sub:    "dev-user",
+			Sub:    devSub,
 			Name:   "Dev User",
 			Scopes: s.cfg.SupportedScopes,
 		}, nil

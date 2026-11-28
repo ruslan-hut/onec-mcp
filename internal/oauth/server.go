@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -17,6 +18,13 @@ import (
 // Функция обязана быть привязана к конкретной базе 1С: общий на все базы верификатор
 // (особенно с кэшем) означал бы, что ключ одной базы открывает доступ к другой.
 type VerifyKeyFunc func(ctx context.Context, key string) (*UserInfo, error)
+
+// AccountStatusFunc — запрос текущего состояния учётки по sub, вызывается на каждом refresh.
+// ErrStatusUnsupported означает, что база такой проверки не умеет, и refresh идёт без неё.
+type AccountStatusFunc func(ctx context.Context, sub string) (*AccountStatus, error)
+
+// ErrStatusUnsupported — 1С не реализовала /mcp/auth/status.
+var ErrStatusUnsupported = errors.New("oauth: account status not supported")
 
 // Config — настройки AS/RS одной базы 1С. Собирается в main.go из config.TenantConfig + глобального oauth-блока.
 type Config struct {
@@ -52,6 +60,10 @@ type Config struct {
 	// VerifyKey — основная стратегия проверки. Если задана — используется вместо DevAccessKey.
 	// В проде сюда подставляется обёртка над onec.Client.VerifyMCPKey этой базы с TTL-кэшем.
 	VerifyKey VerifyKeyFunc
+
+	// AccountStatus — перепроверка учётки при refresh: без неё отозванный в 1С ключ продолжал бы
+	// жить, пока клиент обновляет токены. nil — проверка выключена.
+	AccountStatus AccountStatusFunc
 }
 
 // Server — AS+RS одной базы 1С. Storage общий на все базы, изоляция — по колонке tenant.

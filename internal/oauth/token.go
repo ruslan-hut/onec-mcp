@@ -87,7 +87,8 @@ func (s *Server) tokenAuthorizationCode(w http.ResponseWriter, r *http.Request) 
 	effectiveResource := s.resource()
 
 	// Обмен кода — начало новой цепочки, family заводится внутри issueTokens.
-	access, refresh, err := s.issueTokens(r.Context(), clientID, authCode.Sub, authCode.Scope, effectiveResource, "", "")
+	access, refresh, err := s.issueTokens(r.Context(), clientID, authCode.Sub, authCode.Scope, effectiveResource,
+		"", "", authCode.KeyVersion)
 	if err != nil {
 		s.logger.Error("oauth.token.issue_failed", "grant_type", "authorization_code", "error", err)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to issue tokens")
@@ -129,6 +130,25 @@ func (s *Server) tokenRefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Учётку перепроверяем до ротации: если 1С недоступна, токен не должен сгореть зря.
+	// Не найденный здесь токен (израсходован, чужой, истёк) разбирает Consume ниже — в том
+	// числе replay, ради которого он и должен дойти до ConsumeRefreshToken.
+	var status *AccountStatus
+	peek, perr := s.storage.PeekRefreshToken(r.Context(), s.cfg.Tenant, refreshTokenStr)
+	switch {
+	case perr == nil && peek.ClientID == clientID:
+		st, ok := s.recheckAccount(w, r, peek)
+		if !ok {
+			return
+		}
+		status = st
+	case perr != nil && !errors.Is(perr, ErrNotFound):
+		// Сбой чтения — не повод пропустить проверку и выдать токены вслепую.
+		s.logger.Error("oauth.token.peek_failed", "error", perr)
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to read refresh token")
+		return
+	}
+
 	// Consume — атомарно помечает revoked и возвращает данные.
 	oldRefresh, err := s.storage.ConsumeRefreshToken(r.Context(), s.cfg.Tenant, refreshTokenStr)
 	if err != nil {
@@ -160,8 +180,21 @@ func (s *Server) tokenRefreshToken(w http.ResponseWriter, r *http.Request) {
 
 	// scope при refresh может быть только сужен — никаких новых scope клиент не получает
 	newScope := oldRefresh.Scope
+	keyVersion := oldRefresh.KeyVersion
+	if status != nil {
+		// Права, урезанные в 1С, урезаются и у цепочки; добавленные приходят только с новым входом.
+		newScope = intersectScopes(newScope, status.Scopes)
+		if keyVersion == "" {
+			keyVersion = status.KeyVersion
+		}
+	}
+	if status != nil && newScope == "" {
+		s.revokeChain(r, oldRefresh, "no_scopes")
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "account has no remaining scopes")
+		return
+	}
 	if requestedScope != "" {
-		newScope = intersectScopes(requestedScope, ScopesFromString(oldRefresh.Scope))
+		newScope = intersectScopes(requestedScope, ScopesFromString(newScope))
 		if newScope == "" {
 			writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "requested scope outside original grant")
 			return
@@ -171,7 +204,7 @@ func (s *Server) tokenRefreshToken(w http.ResponseWriter, r *http.Request) {
 	// Ротация продолжает ту же цепочку — family наследуется, иначе отзыв при replay
 	// доставал бы только до места разрыва.
 	access, refresh, err := s.issueTokens(r.Context(), clientID, oldRefresh.Sub, newScope, s.resource(),
-		oldRefresh.Token, oldRefresh.Family)
+		oldRefresh.Token, oldRefresh.Family, keyVersion)
 	if err != nil {
 		s.logger.Error("oauth.token.issue_failed", "grant_type", "refresh_token", "error", err)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to issue tokens")
@@ -200,7 +233,7 @@ func (s *Server) tokenRefreshToken(w http.ResponseWriter, r *http.Request) {
 //
 // family связывает всю цепочку, выросшую из одного грант-события: при обмене кода заводится
 // новая, при ротации наследуется прежняя. По ней гасится доступ, если всплывёт replay.
-func (s *Server) issueTokens(ctx context.Context, clientID, sub, scope, resource, rotatedFrom, family string) (*AccessToken, *RefreshToken, error) {
+func (s *Server) issueTokens(ctx context.Context, clientID, sub, scope, resource, rotatedFrom, family, keyVersion string) (*AccessToken, *RefreshToken, error) {
 	accessStr, err := randomToken()
 	if err != nil {
 		return nil, nil, err
@@ -240,6 +273,7 @@ func (s *Server) issueTokens(ctx context.Context, clientID, sub, scope, resource
 		Resource:    resource,
 		RotatedFrom: rotatedFrom,
 		Family:      family,
+		KeyVersion:  keyVersion,
 		Revoked:     false,
 		ExpiresAt:   now.Add(s.cfg.RefreshTokenTTL),
 		CreatedAt:   now,
@@ -249,4 +283,64 @@ func (s *Server) issueTokens(ctx context.Context, clientID, sub, scope, resource
 	}
 
 	return access, refresh, nil
+}
+
+// recheckAccount спрашивает 1С, жива ли учётка, на которую выписана цепочка. Возвращает
+// статус (nil — проверка не применялась) и false, если ответ клиенту уже записан.
+//
+// Отключённая учётка или перевыпущенный ключ гасят всю цепочку: продолжать её некому.
+// Недоступная 1С — 503 без расхода токена, клиент повторит позже. Dev-пользователь, пока
+// dev-ключ задан, в 1С не существует и не проверяется.
+func (s *Server) recheckAccount(w http.ResponseWriter, r *http.Request, rt *RefreshToken) (*AccountStatus, bool) {
+	if s.cfg.AccountStatus == nil || (s.cfg.DevAccessKey != "" && rt.Sub == devSub) {
+		return nil, true
+	}
+	status, err := s.cfg.AccountStatus(r.Context(), rt.Sub)
+	if errors.Is(err, ErrStatusUnsupported) {
+		s.logger.Warn("oauth.token.status_unsupported", "sub", rt.Sub)
+		return nil, true
+	}
+	if err == nil && status == nil {
+		err = errors.New("empty account status")
+	}
+	if err != nil {
+		// server_error, а не invalid_grant: клиент должен повторить, а не стирать сессию.
+		s.logger.Error("oauth.token.status_unavailable", "sub", rt.Sub, "error", err)
+		w.Header().Set("Retry-After", "30")
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error",
+			"account status is temporarily unavailable")
+		return nil, false
+	}
+
+	reason := ""
+	switch {
+	case !status.Active:
+		reason = "inactive"
+	case rt.KeyVersion != "" && status.KeyVersion != "" && rt.KeyVersion != status.KeyVersion:
+		reason = "key_rotated"
+	}
+	if reason != "" {
+		s.revokeChain(r, rt, reason)
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "access for this account was revoked")
+		return nil, false
+	}
+	return status, true
+}
+
+// revokeChain гасит цепочку, на которую выписан rt. У цепочек старше колонки family её нет —
+// тогда гасится хотя бы сам refresh, а выданный access доживает свой TTL.
+func (s *Server) revokeChain(r *http.Request, rt *RefreshToken, reason string) {
+	var (
+		revoked int64
+		err     error
+	)
+	if rt.Family != "" {
+		revoked, err = s.storage.RevokeFamily(r.Context(), s.cfg.Tenant, rt.Family)
+	} else {
+		revoked, err = s.storage.RevokeRefreshToken(r.Context(), s.cfg.Tenant, rt.Token)
+	}
+	if err != nil {
+		s.logger.Error("oauth.token.family_revoke_failed", "error", err, "sub", rt.Sub)
+	}
+	s.logger.Warn("oauth.token.account_revoked", "sub", rt.Sub, "reason", reason, "revoked", revoked)
 }

@@ -117,6 +117,12 @@ func (s *Storage) migrate() error {
 		}
 	}
 
+	for _, table := range []string{"auth_codes", "refresh_tokens"} {
+		if err := s.addColumnIfMissing(table, "key_version", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
+
 	// У refresh_tokens revoked есть с самого начала; access_tokens его не имели — гасить их
 	// досрочно было незачем, пока не появился отзыв семьи.
 	if err := s.addColumnIfMissing("access_tokens", "revoked", "INTEGER NOT NULL DEFAULT 0"); err != nil {
@@ -294,10 +300,10 @@ func (s *Storage) CreateAuthCode(ctx context.Context, a *AuthCode) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO auth_codes
 			(code, tenant, client_id, redirect_uri, code_challenge, code_challenge_method,
-			 sub, scope, resource, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 sub, scope, resource, key_version, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		hashKey(a.Code), a.Tenant, a.ClientID, a.RedirectURI, a.CodeChallenge, a.CodeChallengeMethod,
-		a.Sub, a.Scope, a.Resource, a.ExpiresAt.Unix(),
+		a.Sub, a.Scope, a.Resource, a.KeyVersion, a.ExpiresAt.Unix(),
 	)
 	return err
 }
@@ -319,10 +325,10 @@ func (s *Storage) ConsumeAuthCode(ctx context.Context, tenant, code string) (*Au
 	hashed := hashKey(code)
 	err = tx.QueryRowContext(ctx,
 		`SELECT code, tenant, client_id, redirect_uri, code_challenge, code_challenge_method,
-		        sub, scope, resource, expires_at
+		        sub, scope, resource, key_version, expires_at
 		 FROM auth_codes WHERE code = ? AND tenant = ?`, hashed, tenant,
 	).Scan(&a.Code, &a.Tenant, &a.ClientID, &a.RedirectURI, &a.CodeChallenge, &a.CodeChallengeMethod,
-		&a.Sub, &a.Scope, &resource, &expiresAt)
+		&a.Sub, &a.Scope, &resource, &a.KeyVersion, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -407,9 +413,9 @@ func (s *Storage) CreateRefreshToken(ctx context.Context, t *RefreshToken) error
 	}
 
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO refresh_tokens (token, tenant, client_id, sub, scope, resource, rotated_from, family, revoked, expires_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		hashKey(t.Token), t.Tenant, t.ClientID, t.Sub, t.Scope, t.Resource, rotatedFrom, t.Family,
+		`INSERT INTO refresh_tokens (token, tenant, client_id, sub, scope, resource, rotated_from, family, key_version, revoked, expires_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		hashKey(t.Token), t.Tenant, t.ClientID, t.Sub, t.Scope, t.Resource, rotatedFrom, t.Family, t.KeyVersion,
 		boolToInt(t.Revoked), t.ExpiresAt.Unix(), t.CreatedAt.Unix(),
 	)
 	return err
@@ -440,10 +446,10 @@ func (s *Storage) ConsumeRefreshToken(ctx context.Context, tenant, token string)
 	)
 	hashed := hashKey(token)
 	err = tx.QueryRowContext(ctx,
-		`SELECT token, tenant, client_id, sub, scope, resource, rotated_from, family, revoked, expires_at, created_at
+		`SELECT token, tenant, client_id, sub, scope, resource, rotated_from, family, key_version, revoked, expires_at, created_at
 		 FROM refresh_tokens WHERE token = ? AND tenant = ?`, hashed, tenant,
 	).Scan(&t.Token, &t.Tenant, &t.ClientID, &t.Sub, &t.Scope, &resource, &rotatedFrom, &family,
-		&revoked, &expiresAt, &createdAt)
+		&t.KeyVersion, &revoked, &expiresAt, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -479,11 +485,50 @@ func (s *Storage) ConsumeRefreshToken(ctx context.Context, tenant, token string)
 	return &t, nil
 }
 
+// PeekRefreshToken читает действующий refresh своей базы, не расходуя его. Нужен, чтобы
+// перепроверить учётку в 1С до ротации: при недоступной 1С токен остаётся живым.
+// Израсходованный, истёкший или чужой — ErrNotFound.
+func (s *Storage) PeekRefreshToken(ctx context.Context, tenant, token string) (*RefreshToken, error) {
+	var (
+		t         RefreshToken
+		expiresAt int64
+		revoked   int
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT client_id, sub, scope, family, key_version, revoked, expires_at
+		 FROM refresh_tokens WHERE token = ? AND tenant = ?`, hashKey(token), tenant,
+	).Scan(&t.ClientID, &t.Sub, &t.Scope, &t.Family, &t.KeyVersion, &revoked, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if revoked != 0 || time.Now().Unix() > expiresAt {
+		return nil, ErrNotFound
+	}
+	t.Token = token
+	t.Tenant = tenant
+	t.ExpiresAt = time.Unix(expiresAt, 0)
+	return &t, nil
+}
+
+// RevokeRefreshToken гасит один refresh своей базы — для цепочек без family.
+func (s *Storage) RevokeRefreshToken(ctx context.Context, tenant, token string) (int64, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE refresh_tokens SET revoked = 1 WHERE token = ? AND tenant = ? AND revoked = 0`,
+		hashKey(token), tenant)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // RevokeFamily гасит все токены одной цепочки — и refresh, и access, чтобы у похитителя не
 // осталось действующего доступа до истечения TTL.
 //
 // Пустой family игнорируется: такие строки остались от версии до появления колонки, и запрос
-// по '' выкосил бы их все разом.
+// по пустой строке выкосил бы их все разом.
 func (s *Storage) RevokeFamily(ctx context.Context, tenant, family string) (int64, error) {
 	if family == "" {
 		return 0, nil

@@ -164,7 +164,7 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 			return apiErr
 		}
 
-		return fmt.Errorf("1C returned status %d: %s", resp.StatusCode, string(respBody))
+		return &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(respBody)}
 	}
 
 	c.logger.Debug("1C request", "method", method, "path", path, "status", resp.StatusCode, "duration_ms", duration)
@@ -609,6 +609,18 @@ func (c *Client) VerifyMCPKey(ctx context.Context, key string) (*AuthVerifyRespo
 	req := AuthVerifyRequest{Key: key}
 	var resp AuthVerifyResponse
 	if err := c.doRequest(ctx, http.MethodPost, "/mcp/auth/verify", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// AccountStatus спрашивает 1С о текущем состоянии учётки MCP по её sub. Гейт зовёт его при
+// обновлении токена: ключа у гейта нет, и без этого вызова снятый флажок «Активен» или новый
+// ключ не отрезали бы уже выданные сессии. 404 означает, что база эндпойнт ещё не реализовала.
+func (c *Client) AccountStatus(ctx context.Context, sub string) (*AuthStatusResponse, error) {
+	req := AuthStatusRequest{Sub: sub}
+	var resp AuthStatusResponse
+	if err := c.doRequest(ctx, http.MethodPost, "/mcp/auth/status", req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil

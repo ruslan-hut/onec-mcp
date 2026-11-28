@@ -199,7 +199,7 @@ func buildTenants(
 					if err != nil {
 						return nil, err
 					}
-					return &oauth.UserInfo{Sub: resp.Sub, Name: resp.Name, Scopes: resp.Scopes}, nil
+					return &oauth.UserInfo{Sub: resp.Sub, Name: resp.Name, Scopes: resp.Scopes, KeyVersion: resp.KeyVersion}, nil
 				}, 5*time.Minute)
 
 				defaults, supported := scopesFor(cfg, rec)
@@ -215,6 +215,16 @@ func buildTenants(
 					SupportedScopes: supported,
 					DevAccessKey:    rec.DevAccessKey,
 					VerifyKey:       verifier.Verify,
+					AccountStatus: func(ctx context.Context, sub string) (*oauth.AccountStatus, error) {
+						resp, err := onecClient.AccountStatus(ctx, sub)
+						if onec.IsNotImplemented(err) {
+							return nil, oauth.ErrStatusUnsupported
+						}
+						if err != nil {
+							return nil, err
+						}
+						return &oauth.AccountStatus{Active: resp.Active, Scopes: resp.Scopes, KeyVersion: resp.KeyVersion}, nil
+					},
 				}, oauthStorage, log)
 				if err != nil {
 					return nil, fmt.Errorf("tenant %s: %w", rec.Slug, err)

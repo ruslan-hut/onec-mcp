@@ -33,6 +33,7 @@ type AuthCode struct {
 	Sub                 string
 	Scope               string
 	Resource            string
+	KeyVersion          string
 	ExpiresAt           time.Time
 }
 
@@ -64,10 +65,13 @@ type RefreshToken struct {
 	RotatedFrom string
 	// Family — общий идентификатор цепочки ротаций. Наследуется при каждом refresh, поэтому
 	// одного значения достаточно, чтобы найти и погасить всю цепочку целиком.
-	Family    string
-	Revoked   bool
-	ExpiresAt time.Time
-	CreatedAt time.Time
+	Family string
+	// KeyVersion — метка ключа, которым была начата цепочка. Пустая у цепочек до появления
+	// колонки и у баз, где 1С метку не отдаёт.
+	KeyVersion string
+	Revoked    bool
+	ExpiresAt  time.Time
+	CreatedAt  time.Time
 }
 
 // UserInfo — результат верификации access key (пока через dev_access_key,
@@ -76,4 +80,13 @@ type UserInfo struct {
 	Sub    string   `json:"sub"`
 	Name   string   `json:"name,omitempty"`
 	Scopes []string `json:"scopes"`
+	// KeyVersion — метка ключа, которым вошли; при refresh сверяется с текущей из 1С.
+	KeyVersion string `json:"key_version,omitempty"`
+}
+
+// AccountStatus — текущее состояние учётки, которое 1С отдаёт по sub.
+type AccountStatus struct {
+	Active     bool
+	Scopes     []string
+	KeyVersion string
 }
