@@ -97,15 +97,15 @@ status_changed_at, markets[], eu_certification{code,label} } ] }`.
   клиент `AvailabilityReport` → `/mcp/reports/availability`, ответ 1С пробрасывается as-is (RawMessage).
 - **Производительность (важно):** общий таймаут клиента к 1С был 8 с — для скана посуточного
   регистра по всему ассортименту мало (падало `context deadline exceeded`). Исправлено:
-  (1) отчётные эндпойнты `/mcp/reports/*` идут через отдельный клиент с таймаутом
-  `report_timeout_ms` (по умолч. 45000); (2) в 1С из тяжёлого запроса убран join `Товар.Parent` -
+  (1) отчётные эндпойнты `/mcp/reports/*` (и админские `/mcp/admin/*`) идут через отдельный
+  клиент с таймаутом «Таймаут отчётов» (`report_timeout_ms` в записи базы в `/admin`, по умолч. 45000); (2) в 1С из тяжёлого запроса убран join `Товар.Parent` -
   группа добирается отдельным лёгким запросом только при `group_by=product_group`.
 
 Запрос:
 ```json
 {
   "period": {"from": "2026-06-01", "to": "2026-06-30"},
-  "filters": {"product_ids": ["..."], "warehouse_ids": ["..."]},
+  "filters": {"product_ids": ["..."], "warehouse_ids": ["..."], "firm_ids": ["..."]},
   "group_by": ["product", "week"],
   "measures": ["oos_days", "days", "availability_pct", "avg_qty"],
   "sort": [{"field": "oos_days", "dir": "desc"}],
@@ -116,17 +116,24 @@ status_changed_at, markets[], eu_certification{code,label} } ] }`.
 |---|---|---|
 | `period` | {from,to} | Период (YYYY-MM-DD). |
 | `filters.product_ids` | array[uuid] | Позиции/группы (IN HIERARCHY). |
-| `filters.warehouse_ids` | array[uuid] | Склады. |
-| `group_by` | array | `product`, `product_group`, `warehouse`, `week`. По умолчанию `product × warehouse`. |
+| `filters.warehouse_ids` | array[uuid] | Склады. Производственный склад принимается только ключом с `mcp:report:cost`, иначе id молча игнорируется. |
+| `filters.firm_ids` | array[uuid] | Фирмы (из `resolve_firm`). Пусто = все фирмы, разрешённые ключу (см. `X-MCP-Sub` в `onec-integration.md`). |
+| `group_by` | array | `product`, `product_group`, `warehouse`, `week`, `firm`. По умолчанию `product × warehouse`. |
 | `measures` | array | `oos_days`, `days`, `availability_pct` = (days−oos_days)/days, `avg_qty`. |
 | `sort`, `top` | — | Как в остальных отчётах. |
 
-Ответ: `{columns, rows, totals}` — та же форма, что stock/sales.
+Ответ: `{columns, rows, totals, period, days, applied_filters}` — форма stock/sales плюс эхо
+периода, число дней и применённые фильтры; гейт пробрасывает его как есть.
 
 Правила:
 - Позиция без движений и остатка за весь период (никогда не была на складе) — в регистр не
   попадает → в отчёт не включается (мёртвые SKU не засоряют выдачу).
-- Измерение `Фирма` в регистре не заполняется — фильтр по фирме не предлагать.
+- Гейт объявляет `filters.firm_ids` и `group_by: firm`. База, где измерение `Фирма` в регистре
+  не заполняется, обязана либо снять их через `unsupported.availability_report` в профиле
+  возможностей, либо отвечать 400 — молча игнорировать фильтр нельзя (см. «Filters: never
+  ignore one silently» в `onec-integration.md`).
+- Как и stock_balance, отчёт покрывает торговые склады и товары на продажу; производственная
+  сторона (сырьё на производственных складах) — только для ключа с `mcp:report:cost`.
 - Для контрольных сверок (июнь, 4 недели) убедиться, что история в регистре покрывает период;
   при пробелах — разовый бэкфилл `ЗаполнитьОстаткиПоДням(from, to)`.
 

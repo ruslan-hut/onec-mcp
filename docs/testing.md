@@ -1,5 +1,26 @@
 # Testing Guide
 
+## Automated Tests
+
+```bash
+go test ./...
+go test -race ./...
+```
+
+Tests live in three packages:
+
+- `internal/mcp` — JSON-RPC handler, scope filtering of `tools/list` / `tools/call`, the
+  capabilities profile (`testdata/upp_profile.json`) and `ToolScopes` consistency;
+- `internal/oauth` — the authorization server end to end (DCR, authorize + PKCE, token, refresh, audience
+  checks, tenant isolation) and the SQLite storage;
+- `internal/onec` — the 1C HTTP client, the resolve cache, capabilities parsing and request models.
+
+No real 1C is needed: 1C is replaced by `httptest` servers, SQLite is a temporary file under
+`t.TempDir()` (pure-Go `modernc.org/sqlite`). No build tags, env vars or config files are
+required. CI (`.github/workflows/deploy.yml`) runs `go test -v ./...` before every deploy.
+
+---
+
 ## Testing Without 1C Backend
 
 The following functionality can be tested without a real 1C backend.
@@ -12,10 +33,12 @@ go run ./cmd/server
 
 **Expected output:**
 ```
-level=INFO msg="admin UI enabled" path=/admin
-level=INFO msg="tenant registry reloaded" count=0
-level=INFO msg="starting server" addr=0.0.0.0:8088
+time=2026-01-01T12:00:00.000+00:00 level=INFO msg="tenant registry reloaded" count=0
+time=2026-01-01T12:00:00.000+00:00 level=INFO msg="admin UI enabled" path=/admin
+time=2026-01-01T12:00:00.000+00:00 level=INFO msg="starting server" addr=0.0.0.0:8088
 ```
+
+With `oauth.enabled = true` an `OAuth AS+RS enabled` line comes first.
 
 ---
 
@@ -28,6 +51,14 @@ the config) and add one with slug `tenant1`, pointing at your 1C or a mock.
 The examples below use that slug. With `oauth.enabled = false`, set the database's
 static MCP token to `your-secret-token` so the `curl` calls below authenticate —
 without a token and without OAuth the MCP route is deliberately not published.
+
+For the REST examples (sections 9, 10 and "Testing With 1C Backend") also set the database's
+API token to `your-api-token`. Without an API token the REST routes do not exist for that
+database and every `/tenant1/resolve/*` / `/tenant1/reports/*` call returns 404:
+
+```json
+{"error":"not_found","message":"Endpoint not found"}
+```
 
 ---
 
@@ -77,10 +108,13 @@ curl -X POST http://localhost:8088/tenant1/mcp \
   -d '{"jsonrpc":"2.0","method":"tools/list","id":2}'
 ```
 
-**Expected:** JSON with 3 tools and their schemas:
-- `resolve_customer`
-- `resolve_warehouse`
-- `sales_report`
+**Expected:** JSON with all tools from `GetTools()` in `internal/mcp/tools.go` and their
+schemas — 39 at the time of writing (`resolve_customer`, `resolve_warehouse`, `sales_report`, …).
+
+The list is not filtered by scopes here: a static token carries no scopes, scope filtering
+applies only to OAuth tokens. It is narrowed only by the database's capabilities profile —
+to the tools listed in `tools.available` of `GET /mcp/health`. Without a reachable 1C there is
+no profile and the list is returned in full; against a real 1C expect fewer tools.
 
 ---
 
@@ -256,7 +290,7 @@ curl -X POST http://localhost:8088/tenant1/reports/sales \
 
 **Expected:**
 ```json
-{"error":"validation_error","message":"Invalid measure: invalid. Supported: amount, qty"}
+{"error":"validation_error","message":"Invalid measure: invalid. Supported: amount, avg_check, customers, qty, receipts"}
 ```
 
 ---

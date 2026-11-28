@@ -1,6 +1,6 @@
 # OneC MCP
 
-[![Go](https://img.shields.io/badge/Go-1.23+-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev/)
 [![MCP](https://img.shields.io/badge/MCP-2024--11--05-blue?style=flat)](https://modelcontextprotocol.io/)
 [![JSON-RPC](https://img.shields.io/badge/JSON--RPC-2.0-orange?style=flat)](https://www.jsonrpc.org/)
 [![1C](https://img.shields.io/badge/1C-Enterprise-yellow?style=flat)](https://1c.ru/)
@@ -12,9 +12,11 @@ A Go service that acts as a gateway between an LLM/MCP client and 1C ERP via HTT
 
 - **Reference resolution** - search customers, warehouses, products, sales channels, cash desks, cost articles, and operation types by free-text query, with hierarchical group support
 - **Sales reporting** - sales, top products, and per-customer summaries with filters, grouping, sorting, and (scoped) cost/profit/margin measures
-- **Stock reporting** - product stock balances as of a date
+- **Stock reporting** - stock balances as of a date, availability (out-of-stock days), goods in transit, and reserves
 - **Money reporting** - cash-on-hand balances and cash flow turnovers
 - **Settlements & purchases** - receivables/payables balances (ДЗ/КЗ, expanded by sign) and goods-purchase turnover; together with stock they cover the full Cash Conversion Cycle (DIO/DSO/DPO)
+- **Production** - bills of materials (specifications, cost, explosion, where-used, versions) and production output/consumption
+- **Admin & audit** - 1C event log, object history, document search, raw document/catalog cards, register records, and scheduled-job status
 - **MCP protocol support** - JSON-RPC 2.0 endpoint for LLM integration
 - **OAuth 2.0** - per-user keys, scope-based tool access, and audit logging
 - **Multi-database** - several 1C databases behind one gateway, each under its own path slug and its own OAuth authorization server
@@ -22,7 +24,7 @@ A Go service that acts as a gateway between an LLM/MCP client and 1C ERP via HTT
 
 ## Requirements
 
-- Go 1.23+
+- Go 1.25+
 - 1C HTTP service (or mock server for development)
 
 ## Quick Start
@@ -109,20 +111,24 @@ token, independent of OAuth. See the
 ## Project Structure
 
 ```
+├── .github/workflows/   # CI: deploy on push to main, release binaries on tags
 ├── cmd/server/          # Application entry point
-├── configs/             # Configuration files
+├── configs/             # Configuration files (local default + production template)
+├── deploy/              # systemd unit
 ├── docs/                # Documentation
 ├── internal/
 │   ├── admin/           # /admin web UI for managing 1C databases
 │   ├── api/             # HTTP handlers, router, tenant registry
 │   ├── config/          # Configuration loader
-│   ├── mcp/             # MCP JSON-RPC handler
+│   ├── logger/          # slog text logger
+│   ├── mcp/             # MCP JSON-RPC handler, tool schemas, capabilities profile
 │   ├── oauth/           # OAuth 2.0 server, scopes, audit
 │   ├── onec/            # 1C HTTP client
 │   ├── store/           # Shared SQLite handle
 │   └── tenant/          # 1C database records and their storage
 ├── go.mod
-└── go.sum
+├── go.sum
+└── LICENSE
 ```
 
 ## Endpoints
@@ -140,11 +146,6 @@ token, independent of OAuth. See the
 | `/{slug}/resolve/sales_channel` | POST | Search sales channels |
 | `/{slug}/reports/sales` | POST | Sales report |
 | `/{slug}/reports/stock` | POST | Stock balance report |
-| `/{slug}/reports/cash_balance` | POST | Cash-on-hand balance |
-| `/{slug}/reports/cash_flow` | POST | Cash flow turnovers |
-| `/{slug}/reports/receivables` | POST | Customer receivables balance (ДЗ + advances) |
-| `/{slug}/reports/payables` | POST | Supplier payables balance (КЗ + advances) |
-| `/{slug}/reports/purchases` | POST | Goods-purchase turnover |
 | `/{slug}/mcp` | POST | MCP JSON-RPC 2.0 |
 | `/.well-known/oauth-protected-resource/{slug}/mcp` | GET | OAuth resource metadata (RFC 9728) |
 | `/.well-known/oauth-authorization-server/{slug}` | GET | OAuth server metadata (RFC 8414) |
@@ -156,39 +157,86 @@ Discovery metadata is also served under `/{slug}/.well-known/...` for clients
 that look for it beneath the resource prefix instead of the canonical
 path-insertion form.
 
+The REST surface is deliberately narrow — the four resolvers and the sales and
+stock reports above. Everything else (money, production, admin tools) is
+available only through MCP.
+
 REST endpoints are mounted only for databases that set an API token; the OAuth
 and discovery endpoints only when `oauth.enabled` is true. A disabled database
 serves no routes at all.
 
 ## MCP Tools
 
+All 39 tools, grouped by the scope that closes them (`ToolScopes` in
+`internal/mcp/tools.go`). A database exposes only the tools it confirms in its
+capabilities profile (`tools.available` in `GET /mcp/health`).
+
 | Tool | Scope | Description |
 |------|-------|-------------|
 | `resolve_customer` | `mcp:resolve` | Search customers by name, phone, etc. (optional catalog groups) |
 | `resolve_warehouse` | `mcp:resolve` | Search warehouses by name or code (production warehouses only with `mcp:report:cost`) |
 | `resolve_product` | `mcp:resolve` | Search products by name or артикул (optional catalog groups) |
-| `resolve_material` | `mcp:report:cost` | Search raw materials and components — the production-only half of the same item catalog |
+| `product_details` | `mcp:resolve` | Batch-fetch lifecycle/status attributes for products or product groups |
 | `resolve_sales_channel` | `mcp:resolve` | Search hierarchical sales channels |
-| `resolve_cash` | `mcp:report:money` | Search cash desks (кассы) |
-| `resolve_cost_article` | `mcp:report:money` | Search cost articles (статьи затрат) |
-| `resolve_operation` | `mcp:report:money` | Search cash-flow operation types |
+| `resolve_firm` | `mcp:resolve` | Search firms (legal entities) for the `firm_ids` filter |
 | `sales_report` | `mcp:report:sales` | Sales with filters, grouping, sorting, cohorts |
 | `top_products` | `mcp:report:sales` | Top-N best-selling products for a period |
 | `customer_summary` | `mcp:report:sales` | Summary card for a single customer |
-| `stock_balance` | `mcp:report:stock` | Product stock balance as of a date |
+| `returns_report` | `mcp:report:sales` | Customer returns: what, from whom, to which warehouse, why |
+| `stock_balance` | `mcp:report:stock` | Stock balance as of a date (`amount` only with `mcp:report:cost`) |
+| `availability_report` | `mcp:report:stock` | Out-of-stock days and availability % over a period |
+| `goods_in_transit` | `mcp:report:stock` | Stock on its way: what, where to, from whom and when it is expected (amounts only with `mcp:report:cost`) |
+| `stock_reserves` | `mcp:report:stock` | Reserved stock by customer and reserving document |
+| `resolve_cash` | `mcp:report:money` | Search cash desks (кассы) |
+| `resolve_cost_article` | `mcp:report:money` | Search cost articles (статьи затрат) |
+| `resolve_operation` | `mcp:report:money` | Search cash-flow operation types |
 | `cash_balance` | `mcp:report:money` | Cash-on-hand balance per cash desk |
 | `cash_flow` | `mcp:report:money` | Cash flow turnovers for a period |
 | `receivables_balance` | `mcp:report:money` | Customer receivables (ДЗ) and advances received, expanded by sign |
 | `payables_balance` | `mcp:report:money` | Supplier payables (КЗ) and advances issued, expanded by sign |
 | `purchases_report` | `mcp:report:money` | Goods-purchase turnover by supplier / product / warehouse / month (net of returns, base currency) |
-| `goods_in_transit` | `mcp:report:stock` | Stock on its way: what, where to, from whom and when it is expected |
+| `resolve_material` | `mcp:report:cost` | Search raw materials and components — the production-only half of the same item catalog |
+| `product_specification` | `mcp:report:cost` | Bill of materials for a product as of a date |
+| `specification_cost` | `mcp:report:cost` | Planned material cost of a product per its bill of materials |
+| `specification_explode` | `mcp:report:cost` | Multi-level explosion of a bill of materials down to raw materials |
+| `specification_where_used` | `mcp:report:cost` | Which products contain a given material, and at what rate |
+| `specification_versions` | `mcp:report:cost` | Change history of a product's bill of materials |
+| `specification_list` | `mcp:report:cost` | Inventory of bills of materials |
+| `production_output` | `mcp:report:cost` | Production output from posted «Производство» documents |
+| `production_consumption` | `mcp:report:cost` | Material consumption from posted «Производство» documents |
+| `production_document` | `mcp:report:cost` | Full detail of one «Производство» document |
+| `event_log` | `mcp:admin:eventlog` | Read the 1C event log for a period |
+| `object_history` | `mcp:admin:eventlog` | Event log for one object or object type: who changed it and when |
+| `find_document` | `mcp:admin:eventlog` | Find a document by type, number and/or date |
+| `document_card` | `mcp:admin:data` | Full card of one document: attributes, tables, movements, derived documents |
+| `register_records` | `mcp:admin:data` | Raw records of one register under a filter |
+| `catalog_item` | `mcp:admin:data` | Full card of one catalog item |
+| `jobs_status` | `mcp:admin:data` | State and last runs of 1C scheduled jobs |
 
 ### Scopes
 
 Each tool requires a scope; `tools/list` is filtered to the caller's granted
-scopes and `tools/call` is rejected without the matching scope. The
-`mcp:report:cost` scope works on three levels at once: it unlocks the `cost`,
-`profit`, and `margin` measures in `sales_report` and `customer_summary`; it
+scopes and `tools/call` is rejected without the matching scope.
+
+| Scope | Covers |
+|-------|--------|
+| `mcp:resolve` | Shared resolvers: customers, warehouses, products, sales channels, firms |
+| `mcp:report:sales` | Sales, top products, customer summary, returns |
+| `mcp:report:stock` | Stock balance, availability, goods in transit, reserves |
+| `mcp:report:money` | Cash, cash flow, receivables, payables, purchases — and their resolvers (`resolve_cash`, `resolve_cost_article`, `resolve_operation`) |
+| `mcp:report:cost` | Cost measures and the production tools (see below) |
+| `mcp:admin:eventlog` | Event log, object history, document search (the log contains PII) |
+| `mcp:admin:data` | Raw document / catalog cards, register records, scheduled jobs |
+
+Every scope a tool needs is always added to `supported_scopes` (global and
+per-database), so a tool cannot silently vanish because its scope was left out
+of the config; who actually receives a scope is still decided by the account in 1C.
+
+The `mcp:report:cost` scope works on three levels at once: it unlocks the
+cost-bearing measures (`CostMeasures` in `internal/mcp/tools.go`) — `cost`,
+`profit`, `margin` in `sales_report`, `amount` in `stock_balance`, `amount` and
+`amount_in_currency` in `goods_in_transit` — which are stripped from the schemas
+without it, and adds cost/profit/margin to the `customer_summary` totals; it
 gates the production tools (`resolve_material`, `product_specification`,
 `specification_*`, `production_*`); and it widens what the shared tools return —
 `resolve_warehouse` starts listing production warehouses, `stock_balance` and

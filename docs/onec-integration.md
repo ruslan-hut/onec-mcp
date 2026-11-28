@@ -4,31 +4,53 @@ This document describes the HTTP endpoints that must be implemented on the 1C si
 
 ## Overview
 
-The Go service acts as a gateway and expects 1C to provide three HTTP endpoints:
+The Go service acts as a gateway and expects 1C to provide the HTTP endpoints below. The
+"Scope" column is the gate scope (`ToolScopes` in `internal/mcp/tools.go`) that closes the tool
+behind the endpoint; 1C re-checks it from the `X-MCP-Scopes` header.
 
-| Endpoint | Description |
-|----------|-------------|
-| `POST /mcp/resolve/customer` | Search customers |
-| `POST /mcp/resolve/warehouse` | Search warehouses |
-| `POST /mcp/resolve/product` | Search products |
-| `POST /mcp/resolve/firm` | Search firms / legal entities (Фирмы / Организации) |
-| `POST /mcp/reports/sales` | Generate sales report |
-| `POST /mcp/reports/stock` | Stock balance report |
-| `POST /mcp/reports/availability` | Availability (out-of-stock days) report — see `category-watchdog-contract.md` |
-| `POST /mcp/reports/product_details` | Batch product status attributes — see `category-watchdog-contract.md` |
-| `POST /mcp/admin/eventlog` | Read the event log (журнал регистрации) — gated by `mcp:admin:eventlog` |
-| `POST /mcp/admin/find_document` | Resolve a document to its UUID — gated by `mcp:admin:eventlog` |
-| `POST /mcp/admin/document_card` | One document: header, tabular sections, movements, related documents — gated by `mcp:admin:data` |
-| `POST /mcp/admin/register_records` | Raw records of an information / accumulation register — gated by `mcp:admin:data` |
-| `POST /mcp/admin/catalog_item` | One catalog item with all its attributes — gated by `mcp:admin:data` |
-| `POST /mcp/admin/jobs_status` | Scheduled jobs: enabled flag, schedule, last runs — gated by `mcp:admin:data` |
+| Endpoint | Description | Scope |
+|----------|-------------|-------|
+| `POST /mcp/resolve/customer` | Search customers | `mcp:resolve` |
+| `POST /mcp/resolve/warehouse` | Search warehouses (production ones only for `mcp:report:cost`) | `mcp:resolve` |
+| `POST /mcp/resolve/product` | Search products (goods for sale) | `mcp:resolve` |
+| `POST /mcp/resolve/material` | Search raw materials / components (items flagged `ДляПроизводства`) | `mcp:report:cost` |
+| `POST /mcp/resolve/firm` | Search firms / legal entities (Фирмы / Организации) | `mcp:resolve` |
+| `POST /mcp/resolve/sales_channel` | Search sales channels | `mcp:resolve` |
+| `POST /mcp/resolve/cash` | Search cash desks (кассы) | `mcp:report:money` |
+| `POST /mcp/resolve/cost_article` | Search cost articles | `mcp:report:money` |
+| `POST /mcp/resolve/operation` | Search cash-flow operation types (виды движения денег) | `mcp:report:money` |
+| `POST /mcp/reports/sales` | Generate sales report | `mcp:report:sales` |
+| `POST /mcp/reports/top_products` | Product ranking | `mcp:report:sales` |
+| `POST /mcp/reports/customer_summary` | One customer's summary | `mcp:report:sales` |
+| `POST /mcp/reports/returns` | Customer returns over a period | `mcp:report:sales` |
+| `POST /mcp/reports/stock` | Stock balance report | `mcp:report:stock` |
+| `POST /mcp/reports/availability` | Availability (out-of-stock days) report — see `category-watchdog-contract.md` | `mcp:report:stock` |
+| `POST /mcp/reports/goods_in_transit` | Goods in transit balance (ОстаткиТоваровВПути) | `mcp:report:stock` |
+| `POST /mcp/reports/reserves` | Stock reserves detail (РезервыТоваров) | `mcp:report:stock` |
+| `POST /mcp/reports/product_details` | Batch product status attributes — see `category-watchdog-contract.md` | `mcp:resolve` |
+| `POST /mcp/reports/cash_balance` | Cash balance | `mcp:report:money` |
+| `POST /mcp/reports/cash_flow` | Cash flow | `mcp:report:money` |
+| `POST /mcp/reports/receivables` | Receivables balance (ДЗ) | `mcp:report:money` |
+| `POST /mcp/reports/payables` | Payables balance (КЗ) | `mcp:report:money` |
+| `POST /mcp/reports/purchases` | Purchases report | `mcp:report:money` |
+| `POST /mcp/reports/<production>` | Nine production reports — see the table below | `mcp:report:cost` |
+| `POST /mcp/admin/eventlog` | Read the event log (журнал регистрации) | `mcp:admin:eventlog` |
+| `POST /mcp/admin/find_document` | Resolve a document to its UUID | `mcp:admin:eventlog` |
+| `POST /mcp/admin/document_card` | One document: header, tabular sections, movements, related documents | `mcp:admin:data` |
+| `POST /mcp/admin/register_records` | Raw records of an information / accumulation register | `mcp:admin:data` |
+| `POST /mcp/admin/catalog_item` | One catalog item with all its attributes | `mcp:admin:data` |
+| `POST /mcp/admin/jobs_status` | Scheduled jobs: enabled flag, schedule, last runs | `mcp:admin:data` |
+| `POST /mcp/auth/verify` | Verify an MCP key on the OAuth login form | — |
+| `POST /mcp/auth/status` | Current state of an MCP account by `sub`, asked on token refresh (bare 404 = not implemented yet) | — |
+| `GET /mcp/health` | Liveness + capabilities profile (see below) | — |
 
-Base URL is configured via `onec.base_url` in config.
+The base URL is the per-database **1C address** set at `/admin` (see "Connection settings"
+below); the `/mcp/...` paths are appended to it.
 
-> Note: this list shows the core endpoints. The gate also calls the resolve endpoints for
-> `sales_channel` / `cash` / `cost_article` / `operation`, the report endpoints
-> `top_products` / `customer_summary` / `cash_balance` / `cash_flow`, plus `POST /mcp/auth/verify`
-> and `GET /mcp/health`.
+Timeouts: `/mcp/resolve/*`, `/mcp/auth/*` and `/mcp/health` use the database's short
+timeout (default 8000 ms); `/mcp/reports/*` **and `/mcp/admin/*`** use the report timeout
+(default 45000 ms) — the event log is scanned sequentially and a day's selection easily
+exceeds 8 s.
 
 The production block (latest addition) adds nine more report endpoints, all gated by
 `mcp:report:cost` and all passthrough — the gate forwards the body and returns the 1C response
@@ -142,17 +164,61 @@ everything else then degrades to a no-op.
 
 ## Authentication
 
-The Go service authenticates to 1C using one of two methods (configured via `onec.auth`):
+The Go service always authenticates to 1C with Basic auth — there is no other method:
 
-### Basic Auth
 ```
 Authorization: Basic base64(username:password)
 ```
 
-### Bearer Token
-```
-Authorization: Bearer <token>
-```
+Username and password are per-database settings (see below). With OAuth on, every call made on
+behalf of a caller also carries `X-MCP-Sub` and `X-MCP-Scopes` (comma-separated); in the legacy
+static-token mode neither header is sent.
+
+## Endpoints: MCP account verification (OAuth)
+
+Used only with `oauth.enabled = true`. The gate never stores the MCP key, so 1C is the only
+place that knows whether an account is still allowed in.
+
+### `POST /mcp/auth/verify` — key on the login form
+
+Request `{"key": "<MCP key>"}`. A valid key returns `200`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `sub` | string | UUID of the MCP account; sent back later as `X-MCP-Sub` |
+| `name` | string | Display name |
+| `scopes` | string[] | OAuth scopes of the account |
+| `key_version` | string, optional | Opaque marker of the current key (hash or issue date of `КлючДоступа`); must change when the key is reissued |
+
+Any non-2xx means "invalid key". The gate caches positive answers for 5 minutes per key.
+
+### `POST /mcp/auth/status` — account re-check on token refresh
+
+Request `{"sub": "<UUID>"}`, called on every refresh-token exchange (about once per access-token
+TTL per session). Response `200`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `sub` | string | Echo of the request |
+| `active` | bool | `false` for a deactivated, deleted **or unknown** account |
+| `scopes` | string[] | Current scopes of the account |
+| `key_version` | string, optional | Same marker as in `/auth/verify` |
+
+How the gate reacts:
+
+- `active: false`, or a `key_version` different from the one seen at login — the whole token
+  family is revoked; the user has to log in with a key again;
+- `scopes` are intersected with the chain's scopes: removed rights disappear on the next
+  refresh, added ones arrive only with a new login; an empty intersection is a revocation;
+- a **bare 404** (no `{error, message}` body, i.e. the URL template is not published) — treated
+  as "not implemented", refresh proceeds without the check and the gate logs
+  `oauth.token.status_unsupported`. An unknown `sub` must therefore be `200 {"active": false}`,
+  never 404;
+- network error, 5xx or a structured 404 — the client gets `503 server_error` with
+  `Retry-After: 30` and the refresh token is **not** spent.
+
+Chains started before `key_version` existed adopt the marker on their first refresh; a key
+reissued before that refresh goes unnoticed for such a chain.
 
 ## Tenant Header
 
@@ -161,7 +227,44 @@ If configured, the service sends a tenant header with each request:
 X-Tenant: main
 ```
 
-Header name and value are configured via `onec.tenant_header` and `onec.default_tenant`.
+Header name and value are per-database settings; the header is sent only when **both** are set.
+
+## Connection settings
+
+There is no `onec:` block in the YAML config. Each 1C database is a row in the gateway's SQLite
+`tenants` table, created and edited at `/admin` (changes apply without a restart):
+
+| Field (`/admin` form) | Default | Meaning |
+|-----------------------|---------|---------|
+| `base_url` — Адрес базы | — (required) | Absolute `http`/`https` URL of the 1C HTTP service, without the trailing `/mcp` — the gate appends `/mcp/...` itself. |
+| `username` — Пользователь | — (required) | Basic auth user. |
+| `password` — Пароль | — (required for a new database) | Basic auth password; empty on edit keeps the current one. Stored in plain text. |
+| `timeout_ms` — Таймаут | 8000 | `/mcp/resolve/*`, `/mcp/auth/*`, `/mcp/health`. |
+| `report_timeout_ms` — Таймаут отчётов | 45000 | `/mcp/reports/*` and `/mcp/admin/*`. |
+| `resolve_cache_ttl_sec` — TTL кэша резолвов | 600 | Gateway resolve cache, see below. `0` falls back to the default; a negative value disables the cache. |
+| `tenant_header` / `default_tenant` | empty | Tenant header name and value; sent only when both are set. |
+
+The same record also holds the gateway-side access settings (slug, name, enabled flag, static
+MCP token, REST API token, dev access key, default / supported scopes); they do not change what
+1C receives.
+
+## Gateway resolve cache
+
+The gate caches `/mcp/resolve/*` responses per database, so **changes in 1C catalogs (a new
+customer, a renamed product, an archived warehouse) show up in resolve results only after the
+TTL expires** (default 600 s, `resolve_cache_ttl_sec`; negative disables). Reports, admin
+endpoints, `auth/*` and `health` are never cached here.
+
+- Key: entity + `lowercase(trim(query))` + `limit`. Queries differing only in case or surrounding
+  spaces share one entry, so 1C search must not depend on them.
+- `include_groups=true` gets its own entry (customer, product, material, cost_article).
+- `warehouse` is split by whether the caller holds `mcp:report:cost` (with it, the answer
+  includes production warehouses); the legacy mode without OAuth counts as holding it.
+- `firm` is split by the caller's `sub`, because the allowed firm list is per account.
+- No other split: if a resolver's answer depends on anything else about the caller (other
+  scopes, the account), it must not be served through this cache — tell the gate side so the
+  key is extended.
+- At most 10000 entries per database; beyond that entries are evicted at random.
 
 ---
 
@@ -185,6 +288,7 @@ Content-Type: application/json
 |-------|------|-------------|
 | `query` | string | Search query (name, phone, etc.) |
 | `limit` | integer | Maximum results to return |
+| `include_groups` | boolean | Optional, sent only when `true`: also return catalog groups (folders). A group UUID passed to `filters.customer_ids` is applied `IN HIERARCHY`. |
 
 ### Response
 
@@ -248,6 +352,10 @@ Content-Type: application/json
 | `query` | string | Search query (name or code) |
 | `limit` | integer | Maximum results to return |
 
+No `include_groups`. Production warehouses (`ДляПроизводства`) are returned only when
+`X-MCP-Scopes` contains `mcp:report:cost` (or the header is absent — legacy mode, full access);
+for other keys they do not exist.
+
 ### Response
 
 ```json
@@ -257,13 +365,15 @@ Content-Type: application/json
       "id": "a1b2c3d4-5678-90ab-cdef-123456789012",
       "label": "Office Warehouse",
       "code": "WH-OFFICE",
-      "archived": false
+      "archived": false,
+      "for_production": false
     },
     {
       "id": "b2c3d4e5-6789-01bc-def0-234567890123",
       "label": "Office Storage Room",
       "code": "WH-OFFICE-2",
-      "archived": false
+      "archived": false,
+      "for_production": false
     }
   ]
 }
@@ -276,6 +386,7 @@ Content-Type: application/json
 | `candidates[].label` | string | Yes | Human-readable name |
 | `candidates[].code` | string | No | Warehouse code |
 | `candidates[].archived` | boolean | No | Whether warehouse is archived |
+| `candidates[].for_production` | boolean | Yes | Production warehouse (реквизит `ДляПроизводства`). Always sent: `false` is a meaningful answer ("trading warehouse"). |
 
 ---
 
@@ -299,6 +410,7 @@ Content-Type: application/json
 |-------|------|-------------|
 | `query` | string | Search query (product name or артикул) |
 | `limit` | integer | Maximum results to return |
+| `include_groups` | boolean | Optional, sent only when `true`: also return product groups (товарные группы). A group UUID passed to `filters.product_ids` is applied `IN HIERARCHY`. |
 
 ### Response
 
@@ -309,7 +421,9 @@ Content-Type: application/json
       "id": "p1q2r3s4-5678-90ab-cdef-123456789012",
       "label": "Gel polish No.42",
       "code": "GP-042",
+      "unit": "шт",
       "archived": false,
+      "is_group": false,
       "status": { "code": "active", "label": "Активна" },
       "status_changed_at": "2026-05-06",
       "markets": ["UA", "EU", "OTHER"],
@@ -325,7 +439,9 @@ Content-Type: application/json
 | `candidates[].id` | string | Yes | Product GUID |
 | `candidates[].label` | string | Yes | Human-readable name |
 | `candidates[].code` | string | No | Артикул (product code) |
+| `candidates[].unit` | string | No | Base unit of measure (БазоваяЕдиницаИзмерения) — the unit of stock / availability quantities |
 | `candidates[].archived` | boolean | No | Whether product is archived |
+| `candidates[].is_group` | boolean | Yes | The item is a catalog group (ЭтоГруппа), not a product. Appears only with `include_groups=true`, but always sent: `false` is meaningful. |
 | `candidates[].status` | object | No | Жизненный цикл: `{code,label}`; code ∈ `new` \| `active` \| `phasing_out` \| `excluded` |
 | `candidates[].status_changed_at` | string | No | Дата последней смены статуса (YYYY-MM-DD); пусто, если статус не менялся с момента внедрения истории |
 | `candidates[].markets` | array | No | Разрешённые рынки: подмножество `UA` \| `EU` \| `OTHER` |
@@ -337,6 +453,39 @@ Content-Type: application/json
 - Товары с пометкой `ДляПроизводства` исключаются на стороне 1С (внутренние/производственные позиции).
 - Статусные поля (`status` / `status_changed_at` / `markets` / `eu_certification`) вычисляются на стороне 1С из реквизитов карточки (хелперы `CommonModules/MCP`) — гейт их только пробрасывает. Старые сборки 1С поля не отдают (все `omitempty`).
 - Временная логика `markets` (до согласования точной): `ДоставкаЗаГраницуЗапрещена=Истина → ["UA"]`, иначе `["UA","EU","OTHER"]`.
+
+---
+
+## Endpoint: Resolve Material
+
+```
+POST {base_url}/mcp/resolve/material
+Content-Type: application/json
+```
+
+The counterpart of `resolve/product`: the same item catalog, but only items **with** the
+`ДляПроизводства` flag (сырьё, комплектующие). The two never overlap. Gated by `mcp:report:cost`.
+
+Request: `{query, limit, include_groups}` — same fields as Resolve Product.
+
+Response:
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `candidates[].id` | string | Yes | Material GUID |
+| `candidates[].label` | string | Yes | Human-readable name |
+| `candidates[].code` | string | No | Артикул |
+| `candidates[].unit` | string | No | Unit the specification rates are expressed in |
+| `candidates[].archived` | boolean | No | Whether the item is archived |
+
+No status attributes — lifecycle, markets and certification do not apply to materials.
+
+## Other resolvers
+
+`/mcp/resolve/sales_channel`, `/mcp/resolve/cash`, `/mcp/resolve/cost_article`,
+`/mcp/resolve/operation` take `{query, limit}`; `cost_article` additionally takes
+`include_groups` (boolean, sent only when `true`). Candidates are `{id, label, archived}`, plus
+`code` for `cash` and `cost_article`.
 
 ---
 
@@ -377,6 +526,9 @@ Content-Type: application/json
 | `filters.product_ids` | array | No | Filter by product GUIDs. Leaf or product-group UUID, also `IN HIERARCHY`. This is what answers "sales of one SKU over time" — without it the report can only rank products, never restrict to one. |
 | `filters.warehouse_ids` | array | No | Filter by warehouse GUIDs |
 | `filters.firm_ids` | array | No | Filter by firm GUIDs (from `/mcp/resolve/firm`). Absent = all firms the key may see — see the firms section above. |
+| `filters.sales_channel_ids` | array | No | Filter by sales channel GUIDs (from `/mcp/resolve/sales_channel`), `IN HIERARCHY` — a parent node (`B2B`) matches all descendant channels. |
+| `filters.customer_cohort` | string | No | `new` \| `returning`. New = customer `ДатаСоздания` >= start of the month preceding `period.from`. Absent = both. |
+| `filters.product_status` | array | No | Lifecycle status: subset of `new` \| `active` \| `phasing_out` \| `excluded` (same as in Stock Report). |
 | `group_by` | array | No | Grouping dimensions |
 | `measures` | array | No | Measures to calculate |
 | `top` | integer | No | Max rows to return |
@@ -387,12 +539,22 @@ Content-Type: application/json
 ### Supported Values
 
 **group_by:**
-- `customer` - group by customer
-- `warehouse` - group by warehouse
+- `warehouse`, `customer`, `product`, `seller`, `sales_channel`, `firm`
+- `day`, `week`, `month` - bucket by document date (ISO date strings `YYYY-MM-DD`)
+- `cohort` - `new` / `returning` customers
+- `product_group`, `customer_group` - parent group of the hierarchical catalog; dropped when
+  combined with its leaf dimension (`product`, `customer`)
 
 **measures:**
 - `amount` - sales amount (sum)
 - `qty` - quantity (sum)
+- `receipts` - COUNT(DISTINCT document)
+- `avg_check` - `amount / receipts`
+- `customers` - COUNT(DISTINCT customer)
+- `cost`, `profit` (`amount - cost`), `margin` (`profit / amount`, percent) - only for keys with
+  `mcp:report:cost`; the gate removes them from the schema otherwise
+
+Default: `group_by` = `warehouse`, `customer`; `measures` = `amount`, `qty`.
 
 ### Response
 
@@ -422,6 +584,14 @@ Content-Type: application/json
 | `columns[].type` | string | Yes | Column type |
 | `rows` | array | Yes | Data rows |
 | `totals` | object | No | Totals for measures |
+| `period` | object | No | Effective period as parsed by 1C (`{from, to}`) |
+| `date` | string | No | Effective balance date (stock-type reports) |
+| `role` | string | No | Role in a settlements report (receivables / payables) |
+| `applied_filters` | object | No | Echo of the filters actually applied (see Notes) |
+
+`period` / `date` / `role` / `applied_filters` are kept by the gate for every typed report —
+sales, stock, cash, receivables / payables, purchases — and passed through unchanged; their
+inner shape is up to 1C. Passthrough reports return the 1C body as-is anyway.
 
 ### Column Types
 
@@ -483,16 +653,16 @@ Content-Type: application/json
 
 ### Supported Values
 
-**group_by:** `warehouse`, `product`
-**measures:** `qty` (Количество), `amount` (Сумма)
+**group_by:** `warehouse`, `product`, `product_group`, `firm` (`product_group` is dropped when combined with `product`)
+**measures:** `qty` (Количество), `amount` (Сумма — себестоимость партий, only for keys with `mcp:report:cost`); a database may add `min_qty`, `rec_qty`, `reserved_qty`, `free_qty` via `extra` in its capabilities profile
 
 ### Response
 
-Same shape as Sales Report — `{columns, rows, totals}`.
+Same shape as Sales Report — `{columns, rows, totals}` plus `date` and `applied_filters`.
 
 ### Notes
 
-- Items with the `ДляПроизводства` flag (both `Товар` and `Склад`) are excluded on the 1C side regardless of filters.
+- Items with the `ДляПроизводства` flag (both `Товар` and `Склад`) are excluded on the 1C side **for keys without `mcp:report:cost`**, regardless of filters (a production warehouse id in `warehouse_ids` is then ignored). With `mcp:report:cost` the report also covers materials on production warehouses. 1C decides this from `X-MCP-Scopes`; the same rule applies to `/mcp/reports/availability`.
 - Default group_by is both `warehouse` and `product`; default measure is `qty` only.
 - Resource fields map to virtual table balance fields: `qty` → `КоличествоBalance`, `amount` → `СуммаBalance`.
 
@@ -500,11 +670,24 @@ Same shape as Sales Report — `{columns, rows, totals}`.
 
 ## Admin Endpoints
 
-Administrative tools for event-log analysis, backing the `event_log`, `object_history` and
-`find_document` MCP tools. All three are gated by the **`mcp:admin:eventlog`** scope: the gate
-hides the tools from users without it (filtered out of `tools/list`) and forwards the resolved
-scopes to 1C via the `X-MCP-Scopes` header, where the `/admin/{action}` handler re-checks the
-scope (defense in depth). The event log contains PII — grant this scope only to trusted accounts.
+Administrative tools in two families:
+
+- event-log analysis — `event_log`, `object_history`, `find_document` → `/mcp/admin/eventlog`,
+  `/mcp/admin/find_document`, gated by **`mcp:admin:eventlog`**. The event log contains PII —
+  grant this scope only to trusted accounts;
+- reading the database's primary data — `document_card`, `register_records`, `catalog_item`,
+  `jobs_status` → `/mcp/admin/{same name}`, gated by **`mcp:admin:data`**.
+
+The gate hides each tool from users without its scope (filtered out of `tools/list`) and
+forwards the resolved scopes to 1C via the `X-MCP-Scopes` header, where the `/admin/{action}`
+handler re-checks the scope (defense in depth).
+
+All admin endpoints are **passthrough**: the gate sends the tool arguments as the request body
+without repacking (only JSON objects / arrays that the model double-encoded as strings are
+unwrapped), and returns the 1C response body to the model as-is. The fields below are therefore
+the tool schema (`internal/mcp/tools.go`); 1C parses and validates them, and new response fields
+need no gate change. The action segment of the path comes only from gate constants — it is never
+taken from the caller. Admin endpoints use the report timeout (see Overview).
 
 On the 1C side the export and document lookup run in **privileged mode**, so the service's
 infobase user does **not** need the "event log" administrative right.
@@ -617,13 +800,13 @@ Content-Type: application/json
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `user` | string | No | Substring of the infobase user login / full name; resolved to all matching users' UUIDs. If none match, an empty result with a `note` is returned (not the whole log). |
+| `user` | string | No | Substring of the infobase user login / full name; resolved to all matching users' UUIDs, events are then filtered strictly by those UUIDs. If none match, an empty result with a `note` is returned (not the whole log). |
 | `session` | integer | No | Session number — pull the full action trace of one session (e.g. the one in which an error occurred). |
 | `level` | array | No | `error` / `warning` / `information` / `note`. Omit for all levels. |
 | `events` | array | No | Technical event names: `_$Data$_.New`, `_$Data$_.Update`, `_$Data$_.Post`, `_$Data$_.Unpost`, `_$Data$_.Delete`, `_$Session$_.Start`, … |
 | `object_type` | string | No | Full metadata name (`Document.<Name>` / `Catalog.<Name>`). With `object_id` → the specific object; alone → all objects of that type. |
 | `object_id` | string | No | UUID of a specific object (used together with `object_type`). |
-| `period.from` / `period.to` | string | No | Window (YYYY-MM-DD). Defaults to the current day. |
+| `period.from` / `period.to` | string | No | Window: `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS`; a date with no time as `to` means end of that day. Defaults to the current day. |
 | `limit` | integer | No | Max events (default 100, max 500). If exceeded, the earliest events in the window are returned — narrow the period or add filters. |
 
 ### Response
@@ -637,6 +820,7 @@ Content-Type: application/json
       "date": "2026-06-18T14:03:21",
       "level": "error",
       "user": "Ivanov Petro",
+      "user_id": "c3d4e5f6-3456-7890-abcd-ef0123456789",
       "event": "_$Data$_.Post",
       "event_presentation": "Проведение",
       "comment": "Не удалось провести документ: ...",
@@ -656,6 +840,7 @@ Content-Type: application/json
 | `period` | object | Effective window (ISO 8601). |
 | `count` | integer | Number of events returned. |
 | `events` | array | Log records, chronological (oldest first). |
+| `events[].user` / `user_id` | string | Author of the event and their IB-user UUID (the id the log stores as the author). |
 | `events[].event` | string | Technical event name (e.g. `_$Data$_.Post`). |
 | `events[].event_presentation` | string | Human-readable action (Создание / Изменение / Проведение / Отмена проведения / Удаление). |
 | `events[].object` | string | Presentation of the affected data. |
@@ -721,6 +906,164 @@ Content-Type: application/json
 | `candidates[].number` / `date` | string | Document number and date (ISO 8601). |
 | `candidates[].posted` | boolean | Whether the document is posted (Проведен). |
 | `candidates[].deletion_mark` | boolean | Deletion mark. |
+
+---
+
+## Endpoint: Document Card
+
+Backs `document_card` — the full card of one document. Gated by `mcp:admin:data`.
+
+```
+POST {base_url}/mcp/admin/document_card
+Content-Type: application/json
+```
+
+### Request
+
+```json
+{
+  "doc_type": "РасходнаяНакладная",
+  "number": "000123",
+  "period": { "from": "2026-06-01", "to": "2026-06-19" },
+  "tables": ["Товары"],
+  "table_rows": 50,
+  "movements": true,
+  "related": true
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `doc_type` | string | Yes | Document metadata name; the `Document.` prefix is optional. |
+| `id` | string | No\* | Document UUID (from `find_document` or a report's document dimension). Preferred. |
+| `number` | string | No\* | Document number or a substring of it, when the UUID is unknown. |
+| `period.from` / `period.to` | string | No | Date window (YYYY-MM-DD) narrowing the search by number. |
+| `tables` | `true` \| array | No | `true` = all tabular sections, or an array of section names. Absent = header only. |
+| `table_rows` | integer | No | Max rows per tabular section (default 50, max 500). |
+| `movements` | boolean | No | Add the per-register summary of this document's postings. |
+| `related` | boolean | No | Add documents whose `ДокументОснование` points at this one. |
+
+\* Identify the document by `id` or by `number`. An ambiguous number must be refused with the
+list of candidates and their ids.
+
+### Response
+
+`{id, object_type, presentation, header{number, date, posted, deletion_mark}, attributes{...}}`,
+plus `tables` / `movements` / `related` when asked.
+
+- `attributes` — every header attribute of the document type under its 1C name; references as
+  `{id, label, type}`. String attributes whose name looks like a secret (password, token, key)
+  are masked.
+- `movements` — per register: record count and summed resources; for balance registers receipt
+  and expense are netted.
+
+---
+
+## Endpoint: Register Records
+
+Backs `register_records` — raw records of one information or accumulation register under a
+filter, not aggregates. Gated by `mcp:admin:data`.
+
+```
+POST {base_url}/mcp/admin/register_records
+Content-Type: application/json
+```
+
+### Request
+
+```json
+{
+  "register": "ДанныеТТН",
+  "filter": { "Документ": "e5d7a8b2-1234-5678-9abc-def012345678" },
+  "period": { "from": "2026-06-01", "to": "2026-06-19" },
+  "limit": 50,
+  "order": "desc"
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `register` | string | Yes | Register metadata name; the `InformationRegister.` / `AccumulationRegister.` prefix is needed only when the name exists in both. |
+| `filter` | object | No | Field name (dimension, resource or attribute) → value: a plain string / number / boolean for simple types, a UUID for a single-type reference, the **value name** for an enum, `{"type":"Document.X","id":"<uuid>"}` for a composite type. An unknown field name must be refused (400), not ignored. |
+| `period.from` / `period.to` | string | No | Window on the `Period` field (YYYY-MM-DD), periodic registers only. |
+| `limit` | integer | No | Max records (default 50, max 500). |
+| `order` | string | No | By `Period`: `desc` (default, newest first) or `asc`. |
+
+### Response
+
+`{register, periodic, fields[], count, truncated, records[]}` — every field of each record
+(Period, Recorder, dimensions, resources, attributes), references as `{id, label, type}`.
+
+---
+
+## Endpoint: Catalog Item
+
+Backs `catalog_item` — the full card of one catalog item. Gated by `mcp:admin:data`.
+
+```
+POST {base_url}/mcp/admin/catalog_item
+Content-Type: application/json
+```
+
+### Request
+
+```json
+{
+  "catalog": "Склады",
+  "name": "Office",
+  "tables": true,
+  "table_rows": 50
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `catalog` | string | Yes | Catalog metadata name; the `Catalog.` prefix is optional. |
+| `id` | string | No\* | Item UUID (from `resolve_*`). Preferred. |
+| `code` | string | No\* | Item code, exact match. |
+| `name` | string | No\* | Item description or a substring of it. |
+| `tables` | `true` \| array | No | `true` = all tabular sections, or an array of section names. |
+| `table_rows` | integer | No | Max rows per tabular section (default 50, max 500). |
+
+\* Identify the item by `id`, `code` or `name`. An ambiguous name must be refused with the
+candidates and their ids.
+
+### Response
+
+`{id, object_type, presentation, header{...}, attributes{...}}`, plus `tables` when asked:
+code, description, parent, owner and deletion mark in the header, every attribute as stored,
+references as `{id, label, type}`. String attributes whose name looks like a secret are masked;
+catalogs that hold nothing but credentials must not be readable at all.
+
+---
+
+## Endpoint: Jobs Status
+
+Backs `jobs_status` — state of the scheduled jobs (регламентные задания). Gated by
+`mcp:admin:data`.
+
+```
+POST {base_url}/mcp/admin/jobs_status
+Content-Type: application/json
+```
+
+### Request
+
+```json
+{ "name": "Фискализация", "runs": true, "runs_limit": 3 }
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `name` | string | No | Substring of the job name, synonym or description. Absent = all jobs. |
+| `runs` | boolean | No | Include the last runs of each job (default `true`). |
+| `runs_limit` | integer | No | Runs per job (default 3, max 20). |
+
+### Response
+
+`{count, jobs[{name, synonym, description, method, use, key, schedule, runs[{begin, end, state, error}]}]}`.
+`use` is the enabled flag stored in the infobase. An empty `runs` list means the platform's run
+history holds nothing, not that the job never ran.
 
 ---
 
@@ -794,14 +1137,17 @@ EndFunction
 
 ## Configuration Example
 
-```yaml
-onec:
-  base_url: "https://1c.example.com/api"
-  timeout_ms: 8000
-  auth:
-    type: "basic"
-    username: "mcp_user"
-    password: "secret"
-  tenant_header: "X-Tenant"
-  default_tenant: "main"
-```
+The connection to 1C is not configured in YAML. Open `/admin` (Basic auth, credentials from
+`admin.username` / `admin.password` in the config), add a database and fill in the form:
+
+| Field | Example |
+|-------|---------|
+| Слаг | `main` (the gate then serves `/main/mcp`) |
+| Адрес базы | `https://1c.example.com/api` |
+| Пользователь / Пароль | `mcp_user` / `secret` |
+| Таймаут, мс | `8000` |
+| Таймаут отчётов, мс | `45000` |
+| TTL кэша резолвов, сек | `600` |
+| Заголовок тенанта 1С | `X-Tenant` / `main` (optional) |
+
+See "Connection settings" above for what each field does.

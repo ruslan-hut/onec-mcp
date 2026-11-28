@@ -154,7 +154,10 @@ Content-Type: application/json
 | `candidates[].label` | string | Human-readable name |
 | `candidates[].code` | string | Warehouse code (optional) |
 | `candidates[].archived` | boolean | Archive status |
-| `candidates[].for_production` | boolean | Production warehouse (материалы списываются / продукция приходуется). Returned only to callers with `mcp:report:cost`; other callers never see such warehouses at all. |
+
+> The MCP tool `resolve_warehouse` additionally returns `for_production` (production warehouse —
+> материалы списываются / продукция приходуется); see [Production Tools](#production-tools-bills-of-materials--manufacturing).
+> The REST form does not carry it.
 
 ---
 
@@ -188,7 +191,9 @@ Content-Type: application/json
       "id": "P-GUID-1",
       "label": "Gel polish No.42",
       "code": "GP-042",
-      "archived": false
+      "unit": "pcs",
+      "archived": false,
+      "is_group": false
     }
   ]
 }
@@ -200,13 +205,58 @@ Content-Type: application/json
 | `candidates[].id` | string | Product GUID |
 | `candidates[].label` | string | Human-readable name |
 | `candidates[].code` | string | Артикул (optional) |
+| `candidates[].unit` | string | Base unit of measure (optional) |
 | `candidates[].archived` | boolean | Archive status |
-| `candidates[].status` | object | Lifecycle `{code,label}`: `new`/`active`/`phasing_out`/`excluded` (optional) |
-| `candidates[].status_changed_at` | string | Last status-change date, YYYY-MM-DD (optional) |
-| `candidates[].markets` | array | Allowed markets, subset of `UA`/`EU`/`OTHER` (optional) |
-| `candidates[].eu_certification` | object | EU cert `{code,label}`: `certified`/`in_process`/`not_required` (optional) |
+| `candidates[].is_group` | boolean | Catalog group (folder) rather than a product |
 
-> Lifecycle fields let a report separate an expected sales drop (product phased out / withdrawn from a market) from an anomaly. See `category-watchdog-contract.md` for the full contract.
+> The REST form never searches groups and does not return lifecycle fields. The MCP tool
+> `resolve_product` accepts `include_groups` and additionally returns `status`,
+> `status_changed_at`, `markets` and `eu_certification` — see
+> [Sales & Stock Tools](#sales--stock-tools).
+
+---
+
+### Resolve Sales Channel
+
+Search sales channels by name for disambiguation.
+
+```
+POST /resolve/sales_channel
+Content-Type: application/json
+```
+
+**Request:**
+```json
+{
+  "query": "B2B",
+  "limit": 10
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `query` | string | Yes | Search query (channel name) |
+| `limit` | integer | No | Max results (default: 10, max: `limits.resolve_limit`) |
+
+**Response:**
+```json
+{
+  "candidates": [
+    {
+      "id": "SC-GUID-1",
+      "label": "B2B Online",
+      "archived": false
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `candidates` | array | List of matching sales channels |
+| `candidates[].id` | string | Sales channel GUID |
+| `candidates[].label` | string | Human-readable name |
+| `candidates[].archived` | boolean | Archive status |
 
 ---
 
@@ -228,7 +278,6 @@ Content-Type: application/json
   },
   "filters": {
     "customer_ids": ["GUID-1"],
-    "product_ids": ["P-GUID-1"],
     "warehouse_ids": ["W-GUID-1"]
   },
   "group_by": ["warehouse"],
@@ -243,14 +292,18 @@ Content-Type: application/json
 | `period.from` | string | Yes | Start date (YYYY-MM-DD) |
 | `period.to` | string | Yes | End date (YYYY-MM-DD) |
 | `filters.customer_ids` | array | No | Filter by customer GUIDs (leaf or group — IN HIERARCHY) |
-| `filters.product_ids` | array | No | Filter by product GUIDs (leaf or product group — IN HIERARCHY). Use it to report on a single SKU. |
 | `filters.warehouse_ids` | array | No | Filter by warehouse GUIDs |
-| `group_by` | array | No | Grouping: `customer`, `warehouse` |
-| `measures` | array | No | Measures: `amount`, `qty` |
+| `filters.sales_channel_ids` | array | No | Filter by sales channel GUIDs (leaf or parent node — IN HIERARCHY) |
+| `group_by` | array | No | Grouping: `customer`, `warehouse`, `product`, `seller`, `sales_channel`, `day`, `week`, `month`, `cohort`, `product_group`, `customer_group`. Any other value is a 400 `validation_error`. |
+| `measures` | array | No | Measures: `amount`, `qty`, `receipts`, `avg_check`, `customers`. Any other value is a 400 `validation_error`. |
 | `top` | integer | No | Limit rows (max: `limits.max_rows`) |
 | `sort` | array | No | Sort order |
 | `sort[].field` | string | - | Field name |
 | `sort[].dir` | string | - | Direction: `asc`, `desc` |
+
+> Filtering by product (`product_ids`), firm (`firm_ids`), cohort and lifecycle status, the `firm`
+> dimension and the `cost` / `profit` / `margin` measures exist only in the MCP tool
+> `sales_report`; the REST body has no such keys.
 
 **Response:**
 ```json
@@ -309,8 +362,8 @@ Content-Type: application/json
 | `date` | string | No | Balance date (YYYY-MM-DD). Defaults to current moment. |
 | `filters.product_ids` | array | No | Filter by product GUIDs |
 | `filters.warehouse_ids` | array | No | Filter by warehouse GUIDs |
-| `group_by` | array | No | Grouping: `warehouse`, `product` (default: both) |
-| `measures` | array | No | Measures: `qty`, `amount` (default: `qty`) |
+| `group_by` | array | No | Grouping: `warehouse`, `product`, `product_group` (default: `warehouse`, `product`). Any other value is a 400 `validation_error`. |
+| `measures` | array | No | Measures: `qty`, `amount` (default: `qty`). Any other value is a 400 `validation_error`. |
 | `top` | integer | No | Limit rows (max: `limits.max_rows`) |
 | `sort` | array | No | Sort order (only fields from selected group_by/measures are honored) |
 
@@ -454,13 +507,27 @@ Get available tools and their JSON schemas.
 }
 ```
 
-> The list above is abbreviated. The actual set returned by `tools/list` is **filtered by the
-> caller's OAuth scopes** (when OAuth is enabled): a tool is only shown if its required scope is
-> granted. So `event_log`, `object_history` and `find_document` appear only for
-> tokens carrying `mcp:admin:eventlog`, the data tools (`document_card`, `register_records`,
-> `catalog_item`, `jobs_status`) only for `mcp:admin:data`, and `sales_report`'s `cost`/`profit`/`margin` measures are
-> stripped without `mcp:report:cost`. There are also tools not shown here (resolve
-> `sales_channel`/`cash`/`cost_article`/`operation`, reports `top_products`/`customer_summary`).
+> The list above is abbreviated; every tool is described in the sections below. The set actually
+> returned by `tools/list` is narrowed twice:
+>
+> 1. **By the caller's OAuth scopes** (when OAuth is enabled): a tool is shown only if its
+>    required scope is granted. So `event_log`, `object_history` and `find_document` appear only
+>    for tokens carrying `mcp:admin:eventlog`, the data tools (`document_card`,
+>    `register_records`, `catalog_item`, `jobs_status`) only for `mcp:admin:data`. Without
+>    `mcp:report:cost` the cost-valued measures are also stripped from the schemas:
+>    `sales_report` `cost` / `profit` / `margin`, `stock_balance` `amount`, `goods_in_transit`
+>    `amount` / `amount_in_currency`. With the static MCP token there is no scope filtering.
+> 2. **By the database's capabilities profile** (published by 1C in `GET /mcp/health`, see
+>    `onec-integration.md`): only tools the database lists in `tools.available` are returned, and
+>    their schemas are edited to what the database supports — unsupported params, filters,
+>    `group_by` values and measures are cut, profile-only facets (`extra`) are added, and a
+>    resolver that always comes back empty in this database gets a note in its description.
+>    While 1C has never answered, the profile is unknown and the list is not narrowed.
+>
+> `tools/call` applies the same checks: a tool outside the caller's scopes, a tool the profile
+> does not confirm (`tool "<name>" is not available in this database`) or a cost measure requested
+> without `mcp:report:cost` (`permission denied: measures [...] require scope "mcp:report:cost"`)
+> is refused with an `isError` result before 1C is called.
 
 ---
 
@@ -524,6 +591,168 @@ Execute a tool with arguments.
 
 ---
 
+## Sales & Stock Tools
+
+Resolvers are gated by **`mcp:resolve`**, sales tools by **`mcp:report:sales`**, stock tools by
+**`mcp:report:stock`**. Report results come in `content[].text` as the standard envelope
+`{columns, rows, totals}` (plus `period` / `applied_filters` where 1C echoes them); reference
+cells come back as `{id,label}` objects. For every report `sort.field` must be one of the
+selected `group_by` dimensions or `measures`, otherwise the entry is ignored.
+
+### `resolve_customer` / `resolve_warehouse` / `resolve_product` / `resolve_sales_channel`
+
+The MCP forms of the REST resolvers above.
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `query` | string | Yes | Search query. `resolve_product` also looks up a UUID directly. |
+| `limit` | integer | No | Max candidates (default 10, max `limits.resolve_limit`). |
+| `include_groups` | boolean | No | `resolve_customer` / `resolve_product` only: also return catalog groups (folders). A group UUID passed into a report's `customer_ids` / `product_ids` is applied via IN HIERARCHY. |
+
+Responses:
+
+- `resolve_customer` — `{"candidates":[{"id","label","phone","city","archived"}]}`;
+- `resolve_warehouse` — `{"candidates":[{"id","label","code","archived","for_production"}]}`;
+  production warehouses are returned only with `mcp:report:cost`;
+- `resolve_product` — `{"candidates":[{"id","label","code","unit","archived","is_group", …}]}`
+  plus lifecycle fields: `status` `{code,label}` (`new`/`active`/`phasing_out`/`excluded`),
+  `status_changed_at` (date), `markets` (subset of `UA`/`EU`/`OTHER`), `eu_certification`
+  `{code,label}` (`certified`/`in_process`/`not_required`). They let a report separate an expected
+  sales drop (product phased out / withdrawn from a market) from an anomaly; see
+  `category-watchdog-contract.md`;
+- `resolve_sales_channel` — `{"candidates":[{"id","label","archived"}]}`. The catalog is
+  hierarchical: parent nodes (`B2B`, `B2C`) and their children both come back; a parent UUID in
+  `sales_report.filters.sales_channel_ids` aggregates over all descendants.
+
+### `product_details`
+
+Batch lifecycle/status attributes for many products or product groups in one call — instead of
+calling `resolve_product` per item. Requires **`mcp:resolve`**.
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `product_ids` | array | Yes | Product or group UUIDs (from `resolve_product`). Groups are expanded via IN HIERARCHY; up to 500 products are returned. |
+| `fields` | array | No | Subset of `label`, `code`, `group`, `status`, `status_changed_at`, `markets`, `eu_certification` (`id` is always included). Default: all. |
+
+For each product: `id`, `label`, `code`, `group` `{id,label}`, `status`, `status_changed_at`,
+`markets`, `eu_certification` — same codes as in `resolve_product`.
+
+### `sales_report`
+
+Sales from the «РеализацияТоваров» register for a period. The MCP form is wider than
+[`POST /reports/sales`](#sales-report). Requires **`mcp:report:sales`**.
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `period.from` / `period.to` | string | Yes | Period bounds (YYYY-MM-DD). |
+| `filters.customer_ids` | array | No | Customer UUIDs (from `resolve_customer`); leaf or group — IN HIERARCHY. |
+| `filters.warehouse_ids` | array | No | Warehouse UUIDs (from `resolve_warehouse`). |
+| `filters.product_ids` | array | No | Product UUIDs (from `resolve_product`); leaf or group — IN HIERARCHY. Use it to report on a single SKU. |
+| `filters.firm_ids` | array | No | Firm (legal entity) UUIDs from `resolve_firm`. Omit = all firms the key may see. |
+| `filters.sales_channel_ids` | array | No | Sales channel UUIDs (from `resolve_sales_channel`); leaf or parent node — IN HIERARCHY. |
+| `filters.customer_cohort` | string | No | `new` or `returning`. new = customer created within the calendar month preceding the period start. Omit for both. |
+| `filters.product_status` | array | No | Lifecycle status: `new`, `active`, `phasing_out`, `excluded`. |
+| `group_by` | array | No | `warehouse`, `customer`, `product`, `seller`, `sales_channel`, `firm`, `day`, `week`, `month`, `cohort`, `product_group`, `customer_group` (default: `warehouse`, `customer`). day/week/month return ISO date strings; a leaf combined with its group (`customer`+`customer_group`, `product`+`product_group`) drops the redundant `*_group`. |
+| `measures` | array | No | `amount`, `qty`, `receipts` (distinct documents), `avg_check` (amount / receipts), `customers` (distinct customers); with `mcp:report:cost` also `cost`, `profit` (amount − cost), `margin` (profit / amount, %). Default: `amount`, `qty`. |
+| `top` | integer | No | Limit rows (max `limits.max_rows`). |
+| `sort` | array | No | `[{field, dir}]`. |
+
+To compare new vs returning customers side by side use `group_by: ["cohort"]` instead of the
+`customer_cohort` filter. The response carries `period` and `applied_filters` — check it to
+confirm a filter was actually applied. For correct `profit` / `margin` totals request them
+together with `amount` and `cost`.
+
+### `top_products`
+
+Top-N best-selling products for a period — a thin wrapper over `sales_report` grouped by product.
+Requires **`mcp:report:sales`**.
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `period.from` / `period.to` | string | Yes | Period bounds (YYYY-MM-DD). |
+| `filters.customer_ids` | array | No | Customer UUIDs. |
+| `filters.warehouse_ids` | array | No | Warehouse UUIDs. |
+| `filters.product_ids` | array | No | Product or group UUIDs (IN HIERARCHY) — pass a group to rank products inside one товарная группа. |
+| `filters.firm_ids` | array | No | Firm (legal entity) UUIDs from `resolve_firm`. Omit = all firms the key may see. |
+| `by` | string | No | Ranking metric: `amount` (default) or `qty`. |
+| `top` | integer | No | Number of products (default 10). |
+
+### `customer_summary`
+
+Summary card for one customer over a period: total amount, qty, number of receipts, average
+check, last purchase date and the top-N most bought products. With `mcp:report:cost` the totals
+also include `cost`, `profit` and `margin`. Requires **`mcp:report:sales`**.
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `customer_id` | string | Yes | Customer UUID (from `resolve_customer`). |
+| `period.from` / `period.to` | string | Yes | Period bounds (YYYY-MM-DD). |
+| `top_products` | integer | No | How many top products to include (default 5). |
+
+### `stock_balance`
+
+Stock balance from the «ОстаткиТоваров» register as of a date. The MCP form is wider than
+[`POST /reports/stock`](#stock-report). Requires **`mcp:report:stock`**.
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `date` | string | No | Balance date (YYYY-MM-DD). Defaults to current moment. |
+| `filters.product_ids` | array | No | Product UUIDs (from `resolve_product`; with `mcp:report:cost` also `resolve_material`); leaf or group — IN HIERARCHY. |
+| `filters.warehouse_ids` | array | No | Warehouse UUIDs. A production warehouse is accepted only with `mcp:report:cost`; without it the id is silently ignored. |
+| `filters.firm_ids` | array | No | Firm (legal entity) UUIDs from `resolve_firm`. Omit = all firms the key may see. |
+| `filters.product_status` | array | No | Lifecycle status: `new`, `active`, `phasing_out`, `excluded` — e.g. `["excluded"]` for frozen stock on withdrawn SKUs. |
+| `group_by` | array | No | `warehouse`, `product`, `product_group`, `firm` (default: `warehouse`, `product`). `product` with `product_group` drops the redundant `product_group`. |
+| `measures` | array | No | `qty` (default); `amount` — stock valued at purchase cost (себестоимость партий), requires `mcp:report:cost`. **Profile-only:** `min_qty`, `rec_qty`, `reserved_qty`, `free_qty` where the database lists them in `extra`. |
+| `top` | integer | No | Limit rows (max `limits.max_rows`). |
+| `sort` | array | No | `[{field, dir}]`. |
+
+Without `mcp:report:cost` the report covers goods for sale on trading warehouses only; with it,
+also materials on production warehouses.
+
+### `availability_report`
+
+Out-of-stock days over a period from the daily stock register — tells a demand-driven sales drop
+from a supply problem. A day counts as out of stock when the end-of-day balance is ≤ 0. Requires
+**`mcp:report:stock`**.
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `period.from` / `period.to` | string | Yes | Period bounds (YYYY-MM-DD). |
+| `filters.product_ids` | array | No | Product UUIDs (with `mcp:report:cost` also from `resolve_material`); leaf or group — IN HIERARCHY. |
+| `filters.warehouse_ids` | array | No | Warehouse UUIDs; production warehouses only with `mcp:report:cost`. |
+| `filters.firm_ids` | array | No | Firm (legal entity) UUIDs from `resolve_firm`. Omit = all firms the key may see. |
+| `group_by` | array | No | `product`, `product_group`, `warehouse`, `week`, `firm` (default: `product`, `warehouse`). |
+| `measures` | array | No | `oos_days`, `days` (calendar days in the period), `availability_pct` (0..1 = in-stock days / days), `avg_qty` (average daily balance). Default: all. |
+| `top` | integer | No | Limit rows. |
+| `sort` | array | No | `[{field, dir}]` (default: `oos_days` desc). |
+
+Items never stocked are excluded. A SKU out of stock for the **entire** period (it dropped to zero
+before the window) has no rows at all — combine with `resolve_product` status to spot active items
+with zero availability.
+
+### `stock_reserves`
+
+Reserved stock in detail — what is held, where, for whom and on which document. `stock_balance`
+gives the single `reserved_qty` figure; this tool breaks it down. A reservation is a «Расходная
+накладная» posted with operation type «Резерв». Requires **`mcp:report:stock`**.
+
+The report is **always as of now**: the register keeps current state, not history, so there is no
+`date` argument. Rows netting to zero (released reservations) are omitted.
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `filters.product_ids` | array | No | Product UUIDs; leaf or group — IN HIERARCHY. |
+| `filters.warehouse_ids` | array | No | Warehouse UUIDs. |
+| `filters.customer_ids` | array | No | Customer UUIDs; leaf or group — IN HIERARCHY. |
+| `filters.firm_ids` | array | No | Firm (legal entity) UUIDs from `resolve_firm`. |
+| `filters.expires_before` | string | No | Reservations expiring on or before this date (YYYY-MM-DD). Pass today to list expired reservations still holding stock; open-ended ones are excluded. |
+| `group_by` | array | No | `warehouse`, `product`, `product_group`, `customer`, `firm`, `document`, `reserved_at`, `reserved_until` (default: `warehouse`, `product`, `customer`, `document`). Date dims return ISO date strings; empty `reserved_until` = open-ended. |
+| `measures` | array | No | `qty` (default), `documents` (distinct reserving documents). |
+| `top` | integer | No | Limit rows. |
+| `sort` | array | No | `[{field, dir}]` (default: `qty` desc). |
+
+---
+
 ## Firms (multi-company)
 
 A **firm** is the legal entity a document is issued by — `Справочник.Фирмы` in one database,
@@ -565,6 +794,27 @@ report tools, the result `content[].text` is the standard report envelope — `{
 same shape as `sales_report` / `stock_balance`. Amounts are in the base currency, except
 `purchases_report` (document currency) and `cash_balance` (each cash desk's own currency — see its
 note). For all of them, `sort.field` must be one of the selected `group_by` dimensions or `measures`.
+
+The three resolvers that feed them — `resolve_cash`, `resolve_cost_article`, `resolve_operation` —
+are used only by the money reports and are therefore gated by the same **`mcp:report:money`**
+scope, not by `mcp:resolve`: without access to money they are hidden together with the reports.
+
+### `resolve_cash` / `resolve_cost_article` / `resolve_operation`
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `query` | string | Yes | Cash desk name or code / cost article name or code / operation type name. `resolve_cash` also looks up a UUID directly. |
+| `limit` | integer | No | Max candidates (default 10, max `limits.resolve_limit`). |
+| `include_groups` | boolean | No | `resolve_cost_article` only: also return cost-article groups (folders); a group UUID in `cash_flow.filters.cost_article_ids` is applied via IN HIERARCHY. |
+
+**Response:**
+
+- `resolve_cash` — `{"candidates":[{"id","label","code","archived"}]}`; ids go into
+  `cash_balance` / `cash_flow` `filters.cash_ids`;
+- `resolve_cost_article` — `{"candidates":[{"id","label","code","archived"}]}`; ids go into
+  `cash_flow.filters.cost_article_ids`;
+- `resolve_operation` — `{"candidates":[{"id","label","archived"}]}` (виды движения денег); ids go
+  into `cash_flow.filters.operation_ids`.
 
 ### `cash_balance`
 
@@ -732,11 +982,11 @@ normal stock register when it is re-posted as arrived. Requires **`mcp:report:st
 | `date` | string | No | Balance date (YYYY-MM-DD). Defaults to now. |
 | `filters.product_ids` | array | No | Product UUIDs; leaf or group — IN HIERARCHY. |
 | `filters.warehouse_ids` | array | No | Destination warehouse UUIDs. |
-| `filters.firm_ids` | array | No | Firm UUIDs (take them from `group_by: ["firm"]`). |
-| `filters.status_ids` | array | No | Document status UUIDs (take them from `group_by: ["status"]`). |
+| `filters.firm_ids` | array | No | Firm (legal entity) UUIDs from `resolve_firm`. Omit = all firms the key may see. |
+| `filters.status_ids` | array | No | Document status UUIDs (take them from `group_by: ["status"]` — there is no status resolver). |
 | `filters.supplier_ids` | array | No | Supplier UUIDs (from `resolve_customer`) — matched against the source invoice, IN HIERARCHY. |
 | `group_by` | array | No | `warehouse`, `product`, `product_group`, `firm`, `status`, `supplier`, `document`, `delivery_date` (default: `warehouse`, `product`). |
-| `measures` | array | No | `qty`, `amount` (base currency), `amount_in_currency` (cost-accounting currency) — default `qty`, `amount`. |
+| `measures` | array | No | `qty`, `amount` (base currency), `amount_in_currency` (cost-accounting currency). Both amounts are the supplier's price, i.e. purchase cost, and require `mcp:report:cost`. Default: `qty`, `amount` with that scope, `qty` alone without it. |
 | `top` | integer | No | Limit rows. |
 | `sort` | array | No | `[{field, dir}]`. |
 
@@ -752,7 +1002,8 @@ Both amount measures are stored pre-converted by 1C, no rate handling is needed.
 ## Production Tools (bills of materials & manufacturing)
 
 Ten tools gated by the **`mcp:report:cost`** scope — the same permission that unlocks the
-`cost` / `profit` / `margin` measures of `sales_report`. A bill of materials is the product's
+cost-valued measures of other tools: `cost` / `profit` / `margin` of `sales_report`, `amount` of
+`stock_balance`, `amount` / `amount_in_currency` of `goods_in_transit`. A bill of materials is the product's
 recipe and the production reports expose the cost of raw material in every item, so they carry
 the same sensitivity as purchase prices; no separate scope was introduced.
 
@@ -957,7 +1208,7 @@ back chronological (oldest first).
 | `events` | array | No | Technical event names: `_$Data$_.Post` (posting), `_$Data$_.New`, `_$Data$_.Update`, `_$Data$_.Delete`, `_$Session$_.Start` (login), … |
 | `user` | string | No | Substring of the infobase user login / full name; resolved to all matching users. |
 | `session` | integer | No | Session number — pull the full trace of one session (e.g. the one where an error occurred). |
-| `period.from` / `period.to` | string | No | Window (YYYY-MM-DD). Defaults to the current day. |
+| `period.from` / `period.to` | string | No | Window: `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS`; a bare date in `to` means the end of that day. Defaults to the current day. On a busy base a whole-day scan can time out — pass a narrow time window when the approximate time is known. |
 | `limit` | integer | No | Max events (default 100, max 500). |
 
 ### `object_history`
@@ -969,7 +1220,7 @@ Event log for one specific object or a whole object type — who created/changed
 | `object_type` | string | Yes | Full metadata name: `Document.<Name>` or `Catalog.<Name>`. |
 | `object_id` | string | No | Object UUID (from `find_document` or a `resolve_*` tool). Omit for all objects of `object_type`. |
 | `events` | array | No | Optional technical event names to narrow to. |
-| `period.from` / `period.to` | string | No | Window (YYYY-MM-DD). Defaults to the current day. |
+| `period.from` / `period.to` | string | No | Window: `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS`; a bare date in `to` means the end of that day. Defaults to the current day. |
 | `limit` | integer | No | Max events (default 100, max 500). |
 
 ### `find_document`
@@ -1078,6 +1329,8 @@ run history holds nothing, not that the job never ran.
 | 400 | `invalid_request` | Failed to parse request body |
 | 400 | `validation_error` | Missing required fields or invalid values |
 | 400 | `limit_exceeded` | Result exceeds max_rows limit |
+| 401 | `unauthorized` | Missing, malformed or wrong Bearer token |
+| 404 | `not_found` | Unknown route, unknown slug, or a database without an API token (REST is not exposed) |
 | 400 / 401 / 502 | `onec_error` | 1C backend request failed — status is taken from 1C (400/401), otherwise 502. The `message` field mirrors 1C's `message` when the body is a structured `{error, message}` JSON. |
 
 ### Unsupported filter keys
@@ -1100,9 +1353,37 @@ response to confirm which filters were actually applied.
 
 | Code | Message | Description |
 |------|---------|-------------|
-| -32700 | Parse error | Invalid JSON |
-| -32600 | Invalid Request | Missing jsonrpc version |
-| -32601 | Method not found | Unknown method |
-| -32602 | Invalid params | Bad tool parameters |
-| -32603 | Internal error | Server error |
-| -32000 | Unauthorized | Invalid/missing Bearer token |
+| -32700 | Parse error | Request body is not valid JSON |
+| -32600 | Invalid Request | `jsonrpc` is not `"2.0"` |
+| -32601 | Method not found | Unknown method (`data` carries the method name) |
+| -32602 | Invalid params | `tools/call` params cannot be parsed, or the tool name is unknown |
+| -32000 | Unauthorized | Invalid/missing Bearer token — **static-token mode only** (`oauth.enabled = false`) |
+
+`-32603 Internal error` is defined but never returned.
+
+A request without `id` is a notification: it gets **HTTP 202** with no body, whatever its method.
+
+Everything else that goes wrong inside `tools/call` is not a JSON-RPC error but a normal `result`
+with `isError: true` and the reason in `content[].text`: arguments that do not fit the tool,
+an unsupported filter key (see above), a scope the token lacks
+(`permission denied: tool "<name>" requires scope "<scope>"`), cost measures without
+`mcp:report:cost`, a tool the database's profile does not confirm
+(`tool "<name>" is not available in this database`), and any 1C failure.
+
+### OAuth Errors (MCP endpoint)
+
+With OAuth enabled a missing, unknown, expired or wrong-audience token never reaches JSON-RPC.
+The response is **HTTP 401** with a `WWW-Authenticate` header pointing the client at this
+database's resource metadata, and an OAuth error body:
+
+```
+WWW-Authenticate: Bearer error="invalid_token", error_description="token is invalid or expired", resource_metadata="<public_url>/.well-known/oauth-protected-resource/<slug>/mcp"
+```
+
+```json
+{"error": "invalid_token", "error_description": "token is invalid or expired"}
+```
+
+`error` is `invalid_token` (`missing bearer token`, `token is invalid or expired`,
+`token audience does not match this resource`) or `server_error` when the token lookup itself
+fails.

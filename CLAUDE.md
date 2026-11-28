@@ -45,7 +45,7 @@ internal/api/               HTTP layer (chi router)
 ├── router.go               Route definitions, middleware chain
 ├── registry.go             Slug → tenant runtime, rebuilt on every admin edit
 ├── handlers.go             REST endpoint handlers
-├── middleware.go           Bearer auth middleware
+├── middleware.go           Bearer auth + request logging middleware
 └── models.go               Request/response DTOs
 
 internal/admin/             /admin web UI for managing 1C databases
@@ -60,15 +60,30 @@ internal/mcp/               MCP protocol layer
 ├── handler.go              JSON-RPC request router, tool dispatcher
 ├── protocol.go             JSON-RPC types (Request, Response, errors)
 ├── jsonrpc.go              Error constructors (-32700, -32600, etc.)
+├── args.go                 Tolerant argument types (numbers/objects sent as strings)
 ├── profile.go              Edits tool schemas to the database's capabilities profile
-└── tools.go                Tool definitions with JSON schemas
+└── tools.go                Tool definitions with JSON schemas, ToolScopes, CostMeasures
 
 internal/onec/              1C integration layer
-├── client.go               HTTP client for 1C backend
+├── client.go               HTTP client for 1C backend, capabilities profile cache
+├── cache.go                resolveCache (TTL cache of resolve_* answers)
 └── models.go               1C request/response types
+
+internal/oauth/             OAuth 2.1 AS+RS, one Server per database
+├── server.go               Config, issuer/resource URLs
+├── discovery.go            .well-known metadata
+├── register.go             Dynamic client registration (RFC 7591)
+├── authorize.go            Login form, key check, auth codes
+├── token.go                Code exchange, refresh rotation, account re-check
+├── middleware.go           Bearer validation + audience check for /{slug}/mcp
+├── storage.go              SQLite tables (clients, codes, tokens), tenant-filtered
+├── verify_cache.go         CachedVerifier (TTL cache of /mcp/auth/verify)
+├── ratelimit.go            Per-IP limiters
+└── models.go, util.go
 
 internal/store/             Shared SQLite handle (tenants + OAuth tables)
 internal/config/            Configuration (cleanenv + YAML)
+internal/logger/            slog text handler to stdout
 ```
 
 ### Multi-database
@@ -95,21 +110,25 @@ storage lookup, an audience check in `oauth.Server.Middleware` (a token minted f
 ### Key Integration Points
 
 - **MCP Handler** (`internal/mcp/handler.go`): Routes `initialize`, `tools/list`, `tools/call` methods. Its static Bearer is the database's MCP token, and is blanked when OAuth is on. A blank token means *no authentication at all*, so a database with neither OAuth nor a static token gets no MCP route (see the `switch` in `buildTenants`).
-- **1C Client** (`internal/onec/client.go`): Calls 1C endpoints at `/mcp/resolve/customer`, `/mcp/resolve/warehouse`, `/mcp/reports/sales`. Basic auth only.
+- **1C Client** (`internal/onec/client.go`): Calls 1C at `/mcp/resolve/*`, `/mcp/reports/*`, `/mcp/admin/*`, `/mcp/auth/verify`, `/mcp/auth/status` and `GET /mcp/health`; the full inventory is in `docs/onec-integration.md`. Basic auth only.
+- **Revocation**: the gate never stores the MCP key, so the key is checked against 1C only at login. Every refresh asks `/mcp/auth/status` by `sub` (`recheckAccount` in `internal/oauth/token.go`): inactive account or changed `key_version` revokes the token family, 1C scopes narrow the chain (a requested `scope` can only narrow further), a bare 404 (`onec.IsNotImplemented`) skips the check, any other error returns 503 without spending the refresh token.
 - **Dual Auth**: REST API uses the database's API token, the MCP endpoint uses OAuth (or its static MCP token when `oauth.enabled = false`).
 
 ### MCP Tools
 
 Tools live in `internal/mcp/tools.go` (definitions + `ToolScopes`); the dispatch is the `switch`
 in `handleToolsCall`. They come in families, each closed by one scope:
-- resolvers (`resolve_customer`, `resolve_warehouse`, `resolve_product`, …) — `mcp:resolve`
-- sales (`sales_report`, `top_products`, `customer_summary`) — `mcp:report:sales`
-- stock (`stock_balance`, `availability_report`, `goods_in_transit`) — `mcp:report:stock`
-- money (`cash_*`, `receivables_balance`, `payables_balance`, `purchases_report`) — `mcp:report:money`
+- resolvers (`resolve_customer`, `resolve_warehouse`, `resolve_product`, `resolve_sales_channel`, `resolve_firm`, `product_details`) — `mcp:resolve`
+- sales (`sales_report`, `top_products`, `customer_summary`, `returns_report`) — `mcp:report:sales`
+- stock (`stock_balance`, `availability_report`, `goods_in_transit`, `stock_reserves`) — `mcp:report:stock`
+- money (`resolve_cash`, `resolve_cost_article`, `resolve_operation`, `cash_*`, `receivables_balance`, `payables_balance`, `purchases_report`) — `mcp:report:money`
 - production (`resolve_material`, `product_specification`, `specification_*`, `production_*`) — `mcp:report:cost`
-- admin (`event_log`, `object_history`, `find_document`) — `mcp:admin:eventlog`
+- admin: event log (`event_log`, `object_history`, `find_document`) — `mcp:admin:eventlog`
+- admin: data (`document_card`, `register_records`, `catalog_item`, `jobs_status`) — `mcp:admin:data`
 
-`mcp:report:cost` is not only a tool-level gate: it also widens what shared tools return
+`mcp:report:cost` is not only a tool-level gate: it strips the `CostMeasures` (`sales_report`
+cost/profit/margin, `stock_balance.amount`, `goods_in_transit` amounts) from other families'
+schemas, and it widens what shared tools return
 (`resolve_warehouse` lists production warehouses, `stock_balance` / `availability_report` cover
 materials on them — 1C decides this from the `X-MCP-Scopes` header). Anything whose *content*
 depends on the caller's scopes must carry that fact in its `resolveCache` key — see
