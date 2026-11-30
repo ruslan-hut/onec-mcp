@@ -1109,16 +1109,19 @@ Content-Type: application/json
 
 ```json
 {
-  "columns": [{"name": "Ссылка", "types": ["Справочник.Контрагенты"]}, {"name": "Наименование", "types": ["Строка"]}],
-  "rows": [[{"id": "<GUID>", "label": "…", "type": "Справочник.Контрагенты"}, "…"]],
+  "columns": [{"name": "Ссылка", "types": ["Catalog.Контрагенты"]}, {"name": "Наименование", "types": ["Строка"]}],
+  "rows": [[{"id": "<GUID>", "label": "…", "type": "Catalog.Контрагенты"}, "…"]],
   "count": 1,
   "truncated": false,
   "elapsed_ms": 123
 }
 ```
 
-Values are rendered by `MCP.RenderAny`: a reference is `{id,label,type}`, an enum value its name,
-a date as stored (no zone conversion). `truncated` is `true` when the query has more rows than
+Values are rendered by `MCP.RenderAny`: a reference is `{id,label,type}` with the English metadata
+prefix (`Catalog.Контрагенты`, as in `document_card`), an enum value `{label,type}` (label is the
+value's presentation), a date as stored (no zone conversion). `columns[].types` holds metadata
+names for references and the type presentation for primitives (`Строка`, `Число`, `Дата`, `Null`).
+Params accept both `Справочник.` and `Catalog.` prefixes. `truncated` is `true` when the query has more rows than
 `limit`.
 
 Errors: `400 {"error": "<1C error text: syntax or execution>"}` (the gate passes the text to the

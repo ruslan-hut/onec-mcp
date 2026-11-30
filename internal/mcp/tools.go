@@ -1543,7 +1543,7 @@ func GetTools() []Tool {
 				"Other parameter types: string, number, boolean, date as 'YYYY-MM-DDTHH:MM:SS' (local time of the database, no zone), enum value {\"type\": \"Перечисление.X\", \"value\": \"<value name>\"}, and an array of any of these for В (&Список). " +
 				"Rows are fetched up to `limit` (default 1000, max 10000); the query text is not rewritten, so add ПЕРВЫЕ N or a tighter ГДЕ yourself for big tables. truncated=true means there were more rows than limit — do not treat the result as complete. " +
 				"A batch (several queries separated by ';', e.g. with ПОМЕСТИТЬ into temporary tables) is allowed; only the LAST query of the batch is returned. " +
-				"Returns {columns[{name, types[]}], rows[[...]], count, truncated, elapsed_ms}; references come as {id,label,type}, enum values as their name, dates as stored. " +
+				"Returns {columns[{name, types[]}], rows[[...]], count, truncated, elapsed_ms}; references come as {id,label,type} with an English metadata prefix in type (Catalog.Контрагенты, Document.X — both prefixes are accepted in params), enum values as {label,type}, primitive column types as their 1C name (Строка, Число, Дата), dates as stored. " +
 				"A syntax or execution error comes back as the 1C error text — fix the query and retry. Every call is audited with its full text. " +
 				"Requires the mcp:admin:query permission.",
 			InputSchema: map[string]any{

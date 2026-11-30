@@ -1314,7 +1314,8 @@ result of its last query is returned. Timeout 120 s.
 | `limit` | integer | No | Rows to return (default 1000, max 10000; larger values are clamped by the gate). |
 
 Result: `{columns[{name, types[]}], rows[[...]], count, truncated, elapsed_ms}`. References come as
-`{id,label,type}`, enum values as their name, dates as stored. `truncated: true` — there were more
+`{id,label,type}` with an English metadata prefix in `type` (`Catalog.Контрагенты`; params accept
+both `Справочник.` and `Catalog.`), enum values as `{label,type}`, dates as stored. `truncated: true` — there were more
 rows than `limit`. A syntax or execution error returns the 1C error text as a tool error
 (`isError: true`).
 
