@@ -49,6 +49,7 @@ oauth:
     - "mcp:report:cost"
     - "mcp:admin:eventlog"
     - "mcp:admin:data"
+    - "mcp:admin:query"
   # Per-IP лимиты на минуту, 0 = отключено. Защита от brute-force ключей. Общие для всех баз.
   rate_limit:
     authorize_per_minute: 10

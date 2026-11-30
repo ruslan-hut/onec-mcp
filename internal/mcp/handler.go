@@ -295,6 +295,8 @@ func (h *Handler) handleToolsCall(r *http.Request, req Request) *Response {
 		result, err = h.callAdminData(r, onec.AdminCatalogItem, params.Arguments)
 	case ToolJobsStatus:
 		result, err = h.callAdminData(r, onec.AdminJobsStatus, params.Arguments)
+	case ToolQuery:
+		result, err = h.callQuery(r, auth, params.Arguments)
 	case ToolProductSpecification:
 		result, err = h.callSpecification(r, onec.ReportSpecification, params.Arguments)
 	case ToolSpecificationCost:
@@ -1122,6 +1124,83 @@ func (h *Handler) callAdminData(r *http.Request, action string, args any) (*Call
 	}, nil
 }
 
+// queryArgs — аргументы query. Текст запроса намеренно не проходит через unstringifyJSON:
+// он уходит в 1С ровно таким, каким его прислали.
+type queryArgs struct {
+	Query  string  `json:"query"`
+	Params any     `json:"params"`
+	Limit  flexInt `json:"limit"`
+}
+
+// queryRequest — тело POST /mcp/admin/query.
+type queryRequest struct {
+	Query  string `json:"query"`
+	Params any    `json:"params,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
+// callQuery выполняет произвольный запрос 1С и пишет его в аудит целиком: инструмент читает
+// что угодно, поэтому общей строки mcp.tool.call (без текста запроса) для разбора мало.
+func (h *Handler) callQuery(r *http.Request, auth *oauth.AuthInfo, args any) (*CallToolResult, error) {
+	m, _ := args.(map[string]any)
+	data, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	var a queryArgs
+	if err := json.Unmarshal(data, &a); err != nil {
+		return nil, fmt.Errorf("invalid arguments: %w", err)
+	}
+	if strings.TrimSpace(a.Query) == "" {
+		return nil, fmt.Errorf("query is required")
+	}
+
+	limit := int(a.Limit)
+	if limit < 0 {
+		limit = 0
+	}
+	if limit > QueryMaxLimit {
+		limit = QueryMaxLimit
+	}
+
+	body := queryRequest{Query: a.Query, Params: unstringifyJSON(a.Params), Limit: limit}
+
+	started := time.Now()
+	resp, err := h.onecClient.AdminData(r.Context(), onec.AdminQuery, body)
+
+	var summary struct {
+		Count     int  `json:"count"`
+		Truncated bool `json:"truncated"`
+	}
+	if err == nil {
+		_ = json.Unmarshal(resp, &summary)
+	}
+
+	sub, cid := authIdentity(auth)
+	fields := []any{
+		"sub", sub,
+		"client_id", cid,
+		"query", a.Query,
+		"params", body.Params,
+		"limit", limit,
+		"rows", summary.Count,
+		"truncated", summary.Truncated,
+		"duration_ms", time.Since(started).Milliseconds(),
+	}
+	if err != nil {
+		fields = append(fields, "error", err.Error())
+	}
+	h.logger.Info("mcp.query.audit", fields...)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &CallToolResult{
+		Content: []ContentBlock{TextContent(string(resp))},
+	}, nil
+}
+
 func (h *Handler) callFindDocument(r *http.Request, args any) (*CallToolResult, error) {
 	resp, err := h.onecClient.FindDocument(r.Context(), unstringifyJSON(args))
 	if err != nil {
@@ -1294,12 +1373,14 @@ func clampDepth(depth flexInt) int {
 // Источник истины — та же InputSchema, что уходит клиенту в tools/list, уже с профилем
 // базы: отбор из extra.filters проходит, из unsupported — отбивается, как и в списке.
 func unknownFilterKeys(tool string, args any, caps *onec.Capabilities) ([]string, []string) {
-	m, ok := unstringifyJSON(args).(map[string]any)
+	m, ok := args.(map[string]any)
 	if !ok {
 		return nil, nil
 	}
 
-	filters, ok := m["filters"].(map[string]any)
+	// Разворачиваем только filters: unstringifyJSON правит map на месте, а остальные
+	// аргументы (текст query) должны дойти до обработчика нетронутыми.
+	filters, ok := unstringifyJSON(m["filters"]).(map[string]any)
 	if !ok || len(filters) == 0 {
 		return nil, nil
 	}

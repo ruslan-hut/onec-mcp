@@ -212,6 +212,7 @@ capabilities profile (`tools.available` in `GET /mcp/health`).
 | `register_records` | `mcp:admin:data` | Raw records of one register under a filter |
 | `catalog_item` | `mcp:admin:data` | Full card of one catalog item |
 | `jobs_status` | `mcp:admin:data` | State and last runs of 1C scheduled jobs |
+| `query` | `mcp:admin:query` | Arbitrary read-only query in the 1C query language |
 
 ### Scopes
 
@@ -227,6 +228,7 @@ scopes and `tools/call` is rejected without the matching scope.
 | `mcp:report:cost` | Cost measures and the production tools (see below) |
 | `mcp:admin:eventlog` | Event log, object history, document search (the log contains PII) |
 | `mcp:admin:data` | Raw document / catalog cards, register records, scheduled jobs |
+| `mcp:admin:query` | Arbitrary read-only 1C query (not included in `mcp:admin:data`) |
 
 Every scope a tool needs is always added to `supported_scopes` (global and
 per-database), so a tool cannot silently vanish because its scope was left out

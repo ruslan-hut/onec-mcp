@@ -43,6 +43,7 @@
 | `CostReport` | Себестоимость и производство | `mcp:report:cost` |
 | `AdminEventLog` | Журнал регистрации | `mcp:admin:eventlog` |
 | `AdminData` | Чтение данных для админа | `mcp:admin:data` |
+| `AdminQuery` | Произвольный запрос | `mcp:admin:query` |
 
 Имена значений — пример; гейту важна только строка OAuth scope, которую 1С отдаёт в `scopes`.
 Какой инструмент каким правом закрыт — `ToolScopes` в `internal/mcp/tools.go` и таблица в README.

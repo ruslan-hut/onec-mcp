@@ -40,6 +40,7 @@ behind the endpoint; 1C re-checks it from the `X-MCP-Scopes` header.
 | `POST /mcp/admin/register_records` | Raw records of an information / accumulation register | `mcp:admin:data` |
 | `POST /mcp/admin/catalog_item` | One catalog item with all its attributes | `mcp:admin:data` |
 | `POST /mcp/admin/jobs_status` | Scheduled jobs: enabled flag, schedule, last runs | `mcp:admin:data` |
+| `POST /mcp/admin/query` | Arbitrary read-only query in the 1C query language | `mcp:admin:query` |
 | `POST /mcp/auth/verify` | Verify an MCP key on the OAuth login form | — |
 | `POST /mcp/auth/status` | Current state of an MCP account by `sub`, asked on token refresh (bare 404 = not implemented yet) | — |
 | `GET /mcp/health` | Liveness + capabilities profile (see below) | — |
@@ -50,7 +51,8 @@ below); the `/mcp/...` paths are appended to it.
 Timeouts: `/mcp/resolve/*`, `/mcp/auth/*` and `/mcp/health` use the database's short
 timeout (default 8000 ms); `/mcp/reports/*` **and `/mcp/admin/*`** use the report timeout
 (default 45000 ms) — the event log is scanned sequentially and a day's selection easily
-exceeds 8 s.
+exceeds 8 s. `/mcp/admin/query` alone has its own timeout of 120 s (`onec.DefaultQueryTimeout`):
+an arbitrary query can scan whole tables.
 
 The production block (latest addition) adds nine more report endpoints, all gated by
 `mcp:report:cost` and all passthrough — the gate forwards the body and returns the 1C response
@@ -676,7 +678,9 @@ Administrative tools in two families:
   `/mcp/admin/find_document`, gated by **`mcp:admin:eventlog`**. The event log contains PII —
   grant this scope only to trusted accounts;
 - reading the database's primary data — `document_card`, `register_records`, `catalog_item`,
-  `jobs_status` → `/mcp/admin/{same name}`, gated by **`mcp:admin:data`**.
+  `jobs_status` → `/mcp/admin/{same name}`, gated by **`mcp:admin:data`**;
+- arbitrary read-only query — `query` → `/mcp/admin/query`, gated by **`mcp:admin:query`**.
+  It is not part of `mcp:admin:data`: a query reads any table, not one card or register.
 
 The gate hides each tool from users without its scope (filtered out of `tools/list`) and
 forwards the resolved scopes to 1C via the `X-MCP-Scopes` header, where the `/admin/{action}`
@@ -1064,6 +1068,61 @@ Content-Type: application/json
 `{count, jobs[{name, synonym, description, method, use, key, schedule, runs[{begin, end, state, error}]}]}`.
 `use` is the enabled flag stored in the infobase. An empty `runs` list means the platform's run
 history holds nothing, not that the job never ran.
+
+---
+
+## Endpoint: Query
+
+Backs `query` — an arbitrary query in the 1C query language. Gated by `mcp:admin:query`. Runs in
+privileged mode like the other admin endpoints; the access boundary is the OAuth scope. The query
+language itself only reads data. Unlike the other admin endpoints the gate does not forward the
+arguments as-is: it builds the body below, clamps `limit` to 10000 and never touches the query
+text. Timeout: 120 s.
+
+```
+POST {base_url}/mcp/admin/query
+Content-Type: application/json
+```
+
+### Request
+
+```json
+{
+  "query": "ВЫБРАТЬ К.Ссылка, К.Наименование ИЗ Справочник.Контрагенты КАК К ГДЕ К.Наименование ПОДОБНО &Маска",
+  "params": {
+    "Маска": "%?%",
+    "Контрагент": {"type": "Справочник.Контрагенты", "id": "<GUID>"},
+    "Начало": "2026-11-01T00:00:00",
+    "Вид": {"type": "Перечисление.ВидДвиженияДенег", "value": "Приход"}
+  },
+  "limit": 1000
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `query` | string | Yes | Query text. A batch (`;`, temporary tables) is allowed; the result of its last query is returned. |
+| `params` | object | No | Name (without `&`) → value: string, number, boolean, date (ISO string without zone, database local time), reference `{type,id}`, enum value `{type,value}`, or an array of these (for `В (&Список)`). |
+| `limit` | integer | No | Rows to return, default 1000, max 10000. Rows are read with `Выбрать()` up to `limit`; the query text is not rewritten. |
+
+### Response
+
+```json
+{
+  "columns": [{"name": "Ссылка", "types": ["Справочник.Контрагенты"]}, {"name": "Наименование", "types": ["Строка"]}],
+  "rows": [[{"id": "<GUID>", "label": "…", "type": "Справочник.Контрагенты"}, "…"]],
+  "count": 1,
+  "truncated": false,
+  "elapsed_ms": 123
+}
+```
+
+Values are rendered by `MCP.RenderAny`: a reference is `{id,label,type}`, an enum value its name,
+a date as stored (no zone conversion). `truncated` is `true` when the query has more rows than
+`limit`.
+
+Errors: `400 {"error": "<1C error text: syntax or execution>"}` (the gate passes the text to the
+model as a tool error), `403` when the key lacks the scope.
 
 ---
 

@@ -26,6 +26,8 @@ type Settings struct {
 	// ReportTimeout — для отчётных эндпойнтов (/mcp/reports/*): они сканируют регистры
 	// и легально дольше резолвов (ТЗ availability_report допускает до 30 с).
 	ReportTimeout time.Duration
+	// QueryTimeout — для произвольного запроса (/mcp/admin/query). 0 — DefaultQueryTimeout.
+	QueryTimeout  time.Duration
 	TenantHeader  string
 	DefaultTenant string
 	// ResolveCacheTTL — TTL кэша resolve_*. <= 0 отключает кэш.
@@ -37,6 +39,7 @@ type Settings struct {
 type Client struct {
 	httpClient       *http.Client
 	httpReportClient *http.Client
+	httpQueryClient  *http.Client
 	baseURL          string
 	username         string
 	password         string
@@ -63,7 +66,16 @@ const (
 	MinCapabilitiesVersion = 1
 )
 
+// DefaultQueryTimeout — таймаут произвольного запроса: он может сканировать целые таблицы,
+// и обрывать его по отчётному таймауту значило бы терять ответ, который 1С ещё считает.
+const DefaultQueryTimeout = 120 * time.Second
+
 func NewClient(s Settings, logger *slog.Logger) *Client {
+	queryTimeout := s.QueryTimeout
+	if queryTimeout <= 0 {
+		queryTimeout = DefaultQueryTimeout
+	}
+
 	return &Client{
 		httpClient: &http.Client{
 			Timeout: s.Timeout,
@@ -71,6 +83,9 @@ func NewClient(s Settings, logger *slog.Logger) *Client {
 		// отдельный клиент для /mcp/reports/* — отчёты сканируют регистры и легально дольше резолвов
 		httpReportClient: &http.Client{
 			Timeout: s.ReportTimeout,
+		},
+		httpQueryClient: &http.Client{
+			Timeout: queryTimeout,
 		},
 		baseURL:       s.BaseURL,
 		username:      s.Username,
@@ -133,6 +148,9 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 	httpClient := c.httpClient
 	if strings.HasPrefix(path, "/mcp/reports/") || strings.HasPrefix(path, "/mcp/admin/") {
 		httpClient = c.httpReportClient
+	}
+	if path == "/mcp/admin/"+AdminQuery {
+		httpClient = c.httpQueryClient
 	}
 
 	resp, err := httpClient.Do(req)
@@ -590,6 +608,8 @@ const (
 	AdminRegisterRecords = "register_records"
 	AdminCatalogItem     = "catalog_item"
 	AdminJobsStatus      = "jobs_status"
+	// AdminQuery — произвольный запрос на языке запросов 1С; идёт по QueryTimeout.
+	AdminQuery = "query"
 )
 
 // AdminData проксирует тело админ-инструмента чтения данных (карточка документа, записи

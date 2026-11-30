@@ -513,7 +513,8 @@ Get available tools and their JSON schemas.
 > 1. **By the caller's OAuth scopes** (when OAuth is enabled): a tool is shown only if its
 >    required scope is granted. So `event_log`, `object_history` and `find_document` appear only
 >    for tokens carrying `mcp:admin:eventlog`, the data tools (`document_card`,
->    `register_records`, `catalog_item`, `jobs_status`) only for `mcp:admin:data`. Without
+>    `register_records`, `catalog_item`, `jobs_status`) only for `mcp:admin:data`, `query` only
+   for `mcp:admin:query`. Without
 >    `mcp:report:cost` the cost-valued measures are also stripped from the schemas:
 >    `sales_report` `cost` / `profit` / `margin`, `stock_balance` `amount`, `goods_in_transit`
 >    `amount` / `amount_in_currency`. With the static MCP token there is no scope filtering.
@@ -1186,9 +1187,10 @@ document. Those two pairs differing is normal, not an error.
 
 ---
 
-## Admin Tools (event log and raw data)
+## Admin Tools (event log, raw data, query)
 
-Seven tools in two groups, each with its own scope. `event_log`, `object_history` and
+Eight tools in three groups, each with its own scope. `query` is gated by
+**`mcp:admin:query`**, which `mcp:admin:data` does not include: an arbitrary query reads any table. `event_log`, `object_history` and
 `find_document` read the event log and are gated by **`mcp:admin:eventlog`** (the log contains
 PII). `document_card`, `register_records`, `catalog_item` and `jobs_status` read the data itself
 and are gated by **`mcp:admin:data`**: the log answers what PEOPLE did, these answer what the
@@ -1297,6 +1299,28 @@ run history holds nothing, not that the job never ran.
 | `name` | string | No | Substring of the job name, synonym or description. |
 | `runs` | bool | No | Include last runs (default `true`). |
 | `runs_limit` | integer | No | Runs per job (default 3, max 20). |
+
+### `query`
+
+An arbitrary **read-only** query in the 1C query language against the live database, for data
+questions no other tool answers. Metadata names are Russian, as in the configuration; values go
+through `&Parameters`, not into the text. A batch (`;`, temporary tables) is allowed — only the
+result of its last query is returned. Timeout 120 s.
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `query` | string | Yes | Query text, e.g. `ВЫБРАТЬ К.Код, К.Наименование ИЗ Справочник.Контрагенты КАК К ГДЕ К.Наименование ПОДОБНО &Маска`. Sent to 1C unchanged. |
+| `params` | object | No | Name (without `&`) → value: string, number, boolean, date `YYYY-MM-DDTHH:MM:SS` (database local time), reference `{"type":"Справочник.Контрагенты","id":"<UUID>"}`, enum value `{"type":"Перечисление.X","value":"<name>"}`, or an array of these for `В (&Список)`. |
+| `limit` | integer | No | Rows to return (default 1000, max 10000; larger values are clamped by the gate). |
+
+Result: `{columns[{name, types[]}], rows[[...]], count, truncated, elapsed_ms}`. References come as
+`{id,label,type}`, enum values as their name, dates as stored. `truncated: true` — there were more
+rows than `limit`. A syntax or execution error returns the 1C error text as a tool error
+(`isError: true`).
+
+Every call is audited in the log line `mcp.query.audit`: `tenant`, `sub`, `client_id`, the full
+`query`, `params`, `limit`, `rows`, `truncated`, `duration_ms` and `error`, on top of the common
+`mcp.tool.call` line.
 
 **Example — "list errors today":**
 ```json

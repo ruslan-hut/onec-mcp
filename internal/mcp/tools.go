@@ -31,6 +31,7 @@ const (
 	ToolRegisterRecords     = "register_records"
 	ToolCatalogItem         = "catalog_item"
 	ToolJobsStatus          = "jobs_status"
+	ToolQuery               = "query"
 
 	// Производственный блок: спецификации (нормы расхода) и документы Производство.
 	ToolProductSpecification     = "product_specification"
@@ -113,6 +114,13 @@ const ScopeReportCost = "mcp:report:cost"
 // регистров, состояние регламентных заданий. Должен быть в supported_scopes конфига гейта,
 // иначе инструменты срежутся при DCR-регистрации до выпуска токена.
 const ScopeAdminData = "mcp:admin:data"
+
+// ScopeAdminQuery — произвольный запрос на языке запросов 1С. В ScopeAdminData не входит:
+// запрос читает любую таблицу базы, а не одну карточку или регистр по отбору.
+const ScopeAdminQuery = "mcp:admin:query"
+
+// QueryMaxLimit — потолок limit у query, тот же, что проверяет 1С.
+const QueryMaxLimit = 10000
 
 // CostMeasures — меры, закрытые правом ScopeReportCost, по инструментам. Должны быть синхронны
 // с белыми списками мер в CommonModules/MCP (BSL) и со значениями enum в схемах ниже.
@@ -217,6 +225,7 @@ var ToolScopes = map[string]string{
 	ToolRegisterRecords: ScopeAdminData,
 	ToolCatalogItem:     ScopeAdminData,
 	ToolJobsStatus:      ScopeAdminData,
+	ToolQuery:           ScopeAdminQuery,
 	// Производственный блок целиком закрыт правом на себестоимость: спецификация раскрывает
 	// рецептуру продукта, а отчёты по выпуску — стоимость сырья в каждом изделии.
 	// resolve_material — часть того же контура: названия сырья спецификации и так раскрывают,
@@ -1520,6 +1529,40 @@ func GetTools() []Tool {
 						"description": "How many runs per job (default 3, max 20).",
 					},
 				},
+			},
+		},
+		{
+			Name: ToolQuery,
+			Description: "Run an arbitrary READ-ONLY query in the 1C query language (язык запросов 1С) against the live database. " +
+				"Use it for data questions no other tool answers — e.g. which counterparties have '?' in their name. Prefer the dedicated reports and cards when they fit: they know the accounting model, this tool does not. " +
+				"The query language only reads data: ВЫБРАТЬ … ИЗ … ГДЕ … СГРУППИРОВАТЬ ПО … УПОРЯДОЧИТЬ ПО. Metadata names are in Russian, as in the configuration: Справочник.Контрагенты, Документ.РасходнаяНакладная, РегистрНакопления.ТоварыНаСкладах.Остатки(&Дата). " +
+				"Pass values through parameters, never by splicing them into the text: write &Имя in the query and put Имя in `params`. " +
+				"Example: {\"query\": \"ВЫБРАТЬ К.Ссылка, К.Код, К.Наименование ИЗ Справочник.Контрагенты КАК К ГДЕ К.Наименование ПОДОБНО &Маска\", \"params\": {\"Маска\": \"%?%\"}}. " +
+				"In ПОДОБНО, % is any substring and _ any single character; '?' has no special meaning. " +
+				"A reference parameter is {\"type\": \"Справочник.Контрагенты\", \"id\": \"<UUID>\"} (UUIDs come from resolve_* or from a previous query), e.g. ГДЕ Д.Контрагент = &Контрагент. " +
+				"Other parameter types: string, number, boolean, date as 'YYYY-MM-DDTHH:MM:SS' (local time of the database, no zone), enum value {\"type\": \"Перечисление.X\", \"value\": \"<value name>\"}, and an array of any of these for В (&Список). " +
+				"Rows are fetched up to `limit` (default 1000, max 10000); the query text is not rewritten, so add ПЕРВЫЕ N or a tighter ГДЕ yourself for big tables. truncated=true means there were more rows than limit — do not treat the result as complete. " +
+				"A batch (several queries separated by ';', e.g. with ПОМЕСТИТЬ into temporary tables) is allowed; only the LAST query of the batch is returned. " +
+				"Returns {columns[{name, types[]}], rows[[...]], count, truncated, elapsed_ms}; references come as {id,label,type}, enum values as their name, dates as stored. " +
+				"A syntax or execution error comes back as the 1C error text — fix the query and retry. Every call is audited with its full text. " +
+				"Requires the mcp:admin:query permission.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{
+						"type":        "string",
+						"description": "Query text in the 1C query language, Russian metadata names, values as &Parameters.",
+					},
+					"params": map[string]any{
+						"type":        "object",
+						"description": "Parameter name (without &) → value: string, number, boolean, ISO date, {type,id} reference, {type,value} enum value, or an array of these.",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Maximum rows to return (default 1000, max 10000).",
+					},
+				},
+				"required": []string{"query"},
 			},
 		},
 		{
