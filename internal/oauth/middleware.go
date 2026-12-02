@@ -18,6 +18,9 @@ type AuthInfo struct {
 	Scopes   []string
 	Resource string
 	Tenant   string
+	// Anonymous — учётка в режиме «без имён»: справочники и пользователи только по UUID.
+	// Берётся из токена на каждом запросе; запрошенный scope на него не влияет.
+	Anonymous bool
 }
 
 // HasScope — true, если у токена есть указанный scope. Используется handlers'ами для per-tool ACL.
@@ -96,6 +99,8 @@ func (s *Server) Middleware(next http.Handler) http.Handler {
 			Scopes:   ScopesFromString(access.Scope),
 			Resource: access.Resource,
 			Tenant:   access.Tenant,
+
+			Anonymous: access.Anonymous,
 		}
 		next.ServeHTTP(w, r.WithContext(withAuth(r.Context(), info)))
 	})

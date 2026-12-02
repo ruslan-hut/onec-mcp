@@ -45,6 +45,7 @@ internal/api/               HTTP layer (chi router)
 ├── router.go               Route definitions, middleware chain
 ├── registry.go             Slug → tenant runtime, rebuilt on every admin edit
 ├── handlers.go             REST endpoint handlers
+├── refs.go                 POST /{slug}/refs/resolve: UUID → name for OpsCore (MCP key auth)
 ├── middleware.go           Bearer auth + request logging middleware
 └── models.go               Request/response DTOs
 
@@ -62,6 +63,7 @@ internal/mcp/               MCP protocol layer
 ├── jsonrpc.go              Error constructors (-32700, -32600, etc.)
 ├── args.go                 Tolerant argument types (numbers/objects sent as strings)
 ├── profile.go              Edits tool schemas to the database's capabilities profile
+├── anonymize.go            Anonymous mode: strips catalog/user names from every tool response
 └── tools.go                Tool definitions with JSON schemas, ToolScopes, CostMeasures
 
 internal/onec/              1C integration layer
@@ -165,6 +167,26 @@ unknown), a definition in `GetTools`, a `case` in the dispatch, and the matching
 side's `ScopeForReport` / `ScopeForEntity` — the gate's scope map and 1C's must agree, since 1C
 re-checks the `X-MCP-Scopes` header. The tool then reaches a database only once that database
 lists it in `tools.available` of its profile. See `docs/api.md` for the user-facing argument reference.
+
+### Anonymous mode
+
+An account flagged `anonymous` in 1C (the audit agent) must never see catalog names or user
+names — only UUIDs. The flag comes from `/mcp/auth/verify` / `/mcp/auth/status`, is stored in
+`auth_codes` / `access_tokens` / `refresh_tokens` (column `anonymous`) and reaches
+`oauth.AuthInfo.Anonymous` on every call. It is deliberately **not a scope**: a client can narrow
+scopes, it must not be able to lift this. On refresh a missing `anonymous` in the status keeps
+the chain's flag; only an explicit `false` from 1C clears it.
+
+`handleToolsCall` passes every successful result through `anonymizer.apply` — one rule set for
+all tools (refs lose `label` unless `Document.*` / `Enum.*` / the tenant's `AnonLabelTypes`,
+free text under `attributes` / `tables` / `records` / `header` / `candidates` / `rows` is masked,
+event-log authors are reduced to `user_id`), so a new tool is covered without changes. The
+`X-MCP-Anonymous: 1` header lets 1C clean what the gate cannot parse (error texts). The resolve
+cache keys carry the mode (`cacheEntity`).
+
+UUIDs are turned back into names only for OpsCore: `POST /{slug}/refs/resolve`, Bearer = MCP key
+of an account with `mcp:resolve:refs`, refused for anonymous accounts; 1C side is
+`POST /mcp/resolve/refs`.
 
 ## Configuration
 

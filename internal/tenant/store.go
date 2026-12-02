@@ -58,12 +58,47 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("tenant: migrate: %w", err)
 		}
 	}
+	return s.addColumnIfMissing("anon_label_types", "TEXT NOT NULL DEFAULT '[]'")
+}
+
+// addColumnIfMissing — идемпотентный ALTER TABLE: SQLite не умеет ADD COLUMN IF NOT EXISTS.
+func (s *Store) addColumnIfMissing(column, decl string) error {
+	rows, err := s.db.Query(`PRAGMA table_info(tenants)`)
+	if err != nil {
+		return fmt.Errorf("tenant: migrate: %w", err)
+	}
+	found := false
+	for rows.Next() {
+		var (
+			cid, notNull, pk int
+			name, typ        string
+			dflt             sql.NullString
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("tenant: migrate: %w", err)
+		}
+		if name == column {
+			found = true
+		}
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("tenant: migrate: %w", err)
+	}
+	if found {
+		return nil
+	}
+	if _, err := s.db.Exec(`ALTER TABLE tenants ADD COLUMN ` + column + ` ` + decl); err != nil {
+		return fmt.Errorf("tenant: migrate: add %s: %w", column, err)
+	}
 	return nil
 }
 
 const tenantColumns = `slug, name, enabled, base_url, username, password,
 	timeout_ms, report_timeout_ms, resolve_cache_ttl_sec, tenant_header, default_tenant,
-	mcp_token, api_token, dev_access_key, default_scopes, supported_scopes, created_at, updated_at`
+	mcp_token, api_token, dev_access_key, default_scopes, supported_scopes, anon_label_types,
+	created_at, updated_at`
 
 // List — все базы, включая выключенные, в порядке слага (детерминированный вывод в /admin и логах).
 func (s *Store) List(ctx context.Context) ([]*Tenant, error) {
@@ -107,13 +142,17 @@ func (s *Store) Create(ctx context.Context, t *Tenant) error {
 	if err != nil {
 		return err
 	}
+	anonTypes, err := marshalList(t.AnonLabelTypes)
+	if err != nil {
+		return err
+	}
 
 	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO tenants (`+tenantColumns+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.Slug, t.Name, boolToInt(t.Enabled), t.BaseURL, t.Username, t.Password,
 		t.TimeoutMs, t.ReportTimeoutMs, t.ResolveCacheTTLSec, t.TenantHeader, t.DefaultTenant,
-		t.MCPToken, t.APIToken, t.DevAccessKey, defaults, supported,
+		t.MCPToken, t.APIToken, t.DevAccessKey, defaults, supported, anonTypes,
 		t.CreatedAt.Unix(), t.UpdatedAt.Unix(),
 	)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") {
@@ -137,6 +176,10 @@ func (s *Store) Update(ctx context.Context, t *Tenant) error {
 	if err != nil {
 		return err
 	}
+	anonTypes, err := marshalList(t.AnonLabelTypes)
+	if err != nil {
+		return err
+	}
 
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE tenants SET
@@ -144,11 +187,11 @@ func (s *Store) Update(ctx context.Context, t *Tenant) error {
 			timeout_ms = ?, report_timeout_ms = ?, resolve_cache_ttl_sec = ?,
 			tenant_header = ?, default_tenant = ?,
 			mcp_token = ?, api_token = ?, dev_access_key = ?,
-			default_scopes = ?, supported_scopes = ?, updated_at = ?
+			default_scopes = ?, supported_scopes = ?, anon_label_types = ?, updated_at = ?
 		 WHERE slug = ?`,
 		t.Name, boolToInt(t.Enabled), t.BaseURL, t.Username, t.Password,
 		t.TimeoutMs, t.ReportTimeoutMs, t.ResolveCacheTTLSec, t.TenantHeader, t.DefaultTenant,
-		t.MCPToken, t.APIToken, t.DevAccessKey, defaults, supported, t.UpdatedAt.Unix(),
+		t.MCPToken, t.APIToken, t.DevAccessKey, defaults, supported, anonTypes, t.UpdatedAt.Unix(),
 		t.Slug,
 	)
 	if err != nil {
@@ -191,12 +234,14 @@ func scanTenant(sc scanner) (*Tenant, error) {
 		t                   Tenant
 		enabled             int
 		defaults, supported string
+		anonTypes           string
 		createdAt, updated  int64
 	)
 	err := sc.Scan(
 		&t.Slug, &t.Name, &enabled, &t.BaseURL, &t.Username, &t.Password,
 		&t.TimeoutMs, &t.ReportTimeoutMs, &t.ResolveCacheTTLSec, &t.TenantHeader, &t.DefaultTenant,
-		&t.MCPToken, &t.APIToken, &t.DevAccessKey, &defaults, &supported, &createdAt, &updated,
+		&t.MCPToken, &t.APIToken, &t.DevAccessKey, &defaults, &supported, &anonTypes,
+		&createdAt, &updated,
 	)
 	if err != nil {
 		return nil, err
@@ -207,8 +252,17 @@ func scanTenant(sc scanner) (*Tenant, error) {
 	t.UpdatedAt = time.Unix(updated, 0)
 	_ = json.Unmarshal([]byte(defaults), &t.DefaultScopes)
 	_ = json.Unmarshal([]byte(supported), &t.SupportedScopes)
+	_ = json.Unmarshal([]byte(anonTypes), &t.AnonLabelTypes)
 
 	return &t, nil
+}
+
+func marshalList(in []string) (string, error) {
+	if in == nil {
+		in = []string{}
+	}
+	b, err := json.Marshal(in)
+	return string(b), err
 }
 
 func marshalScopes(t *Tenant) (defaults, supported string, err error) {

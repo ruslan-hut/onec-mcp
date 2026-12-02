@@ -39,5 +39,6 @@ oauth:
     authorize_per_minute: 10
     register_per_minute: 30
     token_per_minute: 120
+    refs_per_minute: 60
 
 # Базы 1С здесь не описываются — они в SQLite по database.path, заводятся через /admin.

@@ -34,6 +34,7 @@ type AuthCode struct {
 	Scope               string
 	Resource            string
 	KeyVersion          string
+	Anonymous           bool
 	ExpiresAt           time.Time
 }
 
@@ -48,7 +49,9 @@ type AccessToken struct {
 	Resource string
 	// Family — цепочка, выросшая из одного грант-события. Общая с refresh-токенами той же
 	// цепочки, чтобы отзыв при replay гасил и выданный доступ.
-	Family    string
+	Family string
+	// Anonymous — учётка в режиме «без имён»: ответы инструментов чистятся от наименований.
+	Anonymous bool
 	ExpiresAt time.Time
 	CreatedAt time.Time
 }
@@ -69,6 +72,7 @@ type RefreshToken struct {
 	// KeyVersion — метка ключа, которым была начата цепочка. Пустая у цепочек до появления
 	// колонки и у баз, где 1С метку не отдаёт.
 	KeyVersion string
+	Anonymous  bool
 	Revoked    bool
 	ExpiresAt  time.Time
 	CreatedAt  time.Time
@@ -82,6 +86,8 @@ type UserInfo struct {
 	Scopes []string `json:"scopes"`
 	// KeyVersion — метка ключа, которым вошли; при refresh сверяется с текущей из 1С.
 	KeyVersion string `json:"key_version,omitempty"`
+	// Anonymous — учётка в режиме «без имён» (признак из 1С, не scope).
+	Anonymous bool `json:"anonymous,omitempty"`
 }
 
 // AccountStatus — текущее состояние учётки, которое 1С отдаёт по sub.
@@ -89,4 +95,6 @@ type AccountStatus struct {
 	Active     bool
 	Scopes     []string
 	KeyVersion string
+	// Anonymous — признак «без имён»; nil — 1С поле не прислала, цепочка сохраняет прежний.
+	Anonymous *bool
 }

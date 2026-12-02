@@ -60,6 +60,9 @@ type RateLimitsConfig struct {
 	AuthorizePerMinute int `yaml:"authorize_per_minute" env-default:"10"`
 	RegisterPerMinute  int `yaml:"register_per_minute" env-default:"30"`
 	TokenPerMinute     int `yaml:"token_per_minute" env-default:"120"`
+	// RefsPerMinute — /{slug}/refs/resolve: Bearer там MCP-ключ, лимит закрывает перебор ключей,
+	// но свой, а не общий с формой логина — OpsCore шлёт пакеты чаще, чем люди входят.
+	RefsPerMinute int `yaml:"refs_per_minute" env-default:"60"`
 }
 
 type MCPConfig struct {

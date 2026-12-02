@@ -29,6 +29,7 @@ type OAuthLimiters struct {
 	Authorize *oauth.FixedWindowLimiter
 	Register  *oauth.FixedWindowLimiter
 	Token     *oauth.FixedWindowLimiter
+	Refs      *oauth.FixedWindowLimiter
 }
 
 // NewRouter собирает chi-роутер. Маршруты баз описаны шаблонами с {tenant} и резолвятся через
@@ -66,6 +67,9 @@ func NewRouter(reg *Registry, adminHandler http.Handler, limiters *OAuthLimiters
 	tokenMW := chainMaybe(limiters != nil && limiters.Token != nil, func() func(http.Handler) http.Handler {
 		return limiters.Token.Middleware()
 	})
+	refsMW := chainMaybe(limiters != nil && limiters.Refs != nil, func() func(http.Handler) http.Handler {
+		return limiters.Refs.Middleware()
+	})
 
 	// Канонические пути метаданных (RFC 9728 §3.1 / RFC 8414 §3.1). Именно их запрашивает
 	// MCP-клиент, получив resource_metadata в заголовке WWW-Authenticate.
@@ -88,6 +92,10 @@ func NewRouter(reg *Registry, adminHandler http.Handler, limiters *OAuthLimiters
 		r.With(tokenMW).Post("/oauth/token", reg.Handle(oauthEndpoint((*oauth.Server).HandleToken)))
 
 		r.Post("/mcp", reg.Handle(serveMCP))
+
+		// Разворот UUID в имена для OpsCore. Bearer здесь — MCP-ключ, и без лимита эндпойнт стал бы
+		// вторым способом перебирать ключи.
+		r.With(refsMW).Post("/refs/resolve", reg.Handle(serveResolveRefs))
 
 		r.Post("/resolve/customer", reg.Handle(restEndpoint((*Handler).ResolveCustomer)))
 		r.Post("/resolve/warehouse", reg.Handle(restEndpoint((*Handler).ResolveWarehouse)))

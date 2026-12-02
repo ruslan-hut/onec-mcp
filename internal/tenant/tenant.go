@@ -48,6 +48,11 @@ type Tenant struct {
 	DefaultScopes   []string
 	SupportedScopes []string
 
+	// AnonLabelTypes — типы метаданных (Catalog.Валюты, ChartOfCharacteristicTypes.ТипыЦен),
+	// чьи наименования учётка в режиме «без имён» всё же видит: классификаторы без личных
+	// данных, нужные для логики (статусы, налоги, валюты). Пусто — все справочники только по UUID.
+	AnonLabelTypes []string
+
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -104,6 +109,7 @@ func (t *Tenant) Normalize() {
 
 	t.DefaultScopes = cleanScopes(t.DefaultScopes)
 	t.SupportedScopes = cleanScopes(t.SupportedScopes)
+	t.AnonLabelTypes = cleanScopes(t.AnonLabelTypes)
 }
 
 // Validate — то, что нельзя доверить форме: слаг участвует в маршрутизации и в issuer,

@@ -46,6 +46,29 @@ Authorization: Bearer <mcp-token>
 A database with neither OAuth nor a static token gets no MCP route, rather than
 an unauthenticated one.
 
+### Anonymous mode
+
+An account flagged «анонимно» in 1C (`MCP_Accounts`, used by the audit agent) gets every tool
+response without catalog names and user names: references to catalogs come back as
+`{id, type}`, users as `user_id` (infobase user UUID), free text as `<text:N>`. Documents
+(number + date), enum values, metadata, amounts and dates are kept; the database's classifiers
+listed in `/admin` («Режим «без имён»») keep their names too. The flag lives in the token, not
+in its scope — a narrower `scope` does not lift it. Rules: `docs/onec-integration.md`,
+«Anonymous mode».
+
+### Refs resolve (`/{slug}/refs/resolve`)
+
+Authenticated with an **MCP key** of a 1C account (not an OAuth token, not the API token):
+
+```
+Authorization: Bearer <MCP key>
+```
+
+The key is checked against 1C (`/mcp/auth/verify`, cached 5 min). The account needs the scope
+`mcp:resolve:refs` and must not be anonymous. Rate-limited per IP (`oauth.rate_limit.refs_per_minute`,
+default 60).
+Exists only when OAuth is on.
+
 ---
 
 ## REST API Endpoints
@@ -368,6 +391,54 @@ Content-Type: application/json
 | `sort` | array | No | Sort order (only fields from selected group_by/measures are honored) |
 
 **Response:** same shape as `/reports/sales` — `columns`, `rows`, `totals`.
+
+---
+
+### Refs Resolve (UUID → name)
+
+Batch-resolves references to their presentations. Made for OpsCore, which shows people the
+names behind the UUIDs in the audit agent's reports (the agent itself never sees them).
+Auth: MCP key of an account with `mcp:resolve:refs` (see Authentication); an anonymous account
+is always refused.
+
+```
+POST /{slug}/refs/resolve
+Authorization: Bearer <MCP key>
+Content-Type: application/json
+```
+
+**Request:**
+```json
+{"items": [
+  {"type": "Catalog.Контрагенты", "id": "11111111-2222-4333-8444-555555555555"},
+  {"type": "Document.ПриходнаяНакладная", "id": "99999999-8888-4777-8666-555555555555"},
+  {"type": "User", "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}
+]}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `items[].type` | string | Yes | `Catalog.<Name>`, `Document.<Name>`, `ChartOfAccounts.`, `ChartOfCharacteristicTypes.`, `ChartOfCalculationTypes.`, `ExchangePlan.`, `BusinessProcess.`, `Task.` + name — exactly the `type` the tools return; or `User` for an infobase user (`user_id` of the event log). |
+| `items[].id` | string | Yes | UUID, 36 chars with dashes, no braces; case-insensitive. |
+
+1–500 items; duplicates are collapsed. The reference format in the agent's Markdown,
+`<type>:<id>` (`Catalog.Контрагенты:11111111-…`, `User:aaaaaaaa-…`), splits on the last `:`
+into exactly these two fields.
+
+**Response:** one item per distinct requested ref, in request order:
+
+```json
+{"items": [
+  {"type": "Catalog.Контрагенты", "id": "11111111-2222-4333-8444-555555555555", "label": "ФОП …", "found": true},
+  {"type": "Document.ПриходнаяНакладная", "id": "99999999-8888-4777-8666-555555555555", "label": "Прибуткова накладна №А-0042 (01.12.2026)", "found": true},
+  {"type": "User", "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "label": "", "found": false}
+]}
+```
+
+Not cached by the gate — cache on the caller's side. Errors: `400 invalid_request` (format,
+empty, over 500), `401 unauthorized` (missing or rejected key), `403 forbidden` (no scope or
+anonymous account), `503 onec_unavailable` (key check could not reach 1C — retry),
+`502 onec_error` (1C failed the lookup).
 
 ---
 

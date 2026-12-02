@@ -67,6 +67,7 @@ func main() {
 			Authorize: oauth.NewFixedWindowLimiter(cfg.OAuth.RateLimit.AuthorizePerMinute, time.Minute),
 			Register:  oauth.NewFixedWindowLimiter(cfg.OAuth.RateLimit.RegisterPerMinute, time.Minute),
 			Token:     oauth.NewFixedWindowLimiter(cfg.OAuth.RateLimit.TokenPerMinute, time.Minute),
+			Refs:      oauth.NewFixedWindowLimiter(cfg.OAuth.RateLimit.RefsPerMinute, time.Minute),
 		}
 		log.Info("OAuth AS+RS enabled", "public_url", cfg.OAuth.PublicURL)
 	}
@@ -109,6 +110,7 @@ func main() {
 				oauthLimiters.Authorize.Cleanup()
 				oauthLimiters.Register.Cleanup()
 				oauthLimiters.Token.Cleanup()
+				oauthLimiters.Refs.Cleanup()
 			}
 		}()
 	}
@@ -199,7 +201,8 @@ func buildTenants(
 					if err != nil {
 						return nil, err
 					}
-					return &oauth.UserInfo{Sub: resp.Sub, Name: resp.Name, Scopes: resp.Scopes, KeyVersion: resp.KeyVersion}, nil
+					return &oauth.UserInfo{Sub: resp.Sub, Name: resp.Name, Scopes: resp.Scopes,
+						KeyVersion: resp.KeyVersion, Anonymous: resp.Anonymous}, nil
 				}, 5*time.Minute)
 
 				defaults, supported := scopesFor(cfg, rec)
@@ -223,7 +226,8 @@ func buildTenants(
 						if err != nil {
 							return nil, err
 						}
-						return &oauth.AccountStatus{Active: resp.Active, Scopes: resp.Scopes, KeyVersion: resp.KeyVersion}, nil
+						return &oauth.AccountStatus{Active: resp.Active, Scopes: resp.Scopes,
+							KeyVersion: resp.KeyVersion, Anonymous: resp.Anonymous}, nil
 					},
 				}, oauthStorage, log)
 				if err != nil {
@@ -241,7 +245,7 @@ func buildTenants(
 			switch {
 			case !cfg.MCP.Enabled:
 			case t.OAuth != nil:
-				t.MCP = mcp.NewHandler(onecClient, cfg, "", tlog)
+				t.MCP = mcp.NewHandler(onecClient, cfg, "", tlog).WithAnonLabelTypes(rec.AnonLabelTypes)
 			case rec.MCPToken != "":
 				t.MCP = mcp.NewHandler(onecClient, cfg, rec.MCPToken, tlog)
 			default:

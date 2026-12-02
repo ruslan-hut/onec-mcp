@@ -797,6 +797,35 @@ type AuthVerifyResponse struct {
 	Name       string   `json:"name"`
 	Scopes     []string `json:"scopes"`
 	KeyVersion string   `json:"key_version,omitempty"`
+	// Anonymous — учётка в режиме «без имён» (аудит): гейт вычищает наименования справочников
+	// и имена пользователей из ответов и шлёт в 1С X-MCP-Anonymous.
+	Anonymous bool `json:"anonymous,omitempty"`
+}
+
+// Ref — ссылка на объект 1С: type — полное имя метаданных с английским префиксом
+// (Catalog.Контрагенты, Document.ПриходнаяНакладная) или User для пользователя ИБ.
+type Ref struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+}
+
+// ResolveRefsRequest — тело POST /mcp/resolve/refs.
+type ResolveRefsRequest struct {
+	Items []Ref `json:"items"`
+}
+
+// ResolvedRef — представление ссылки. Найденные возвращаются, ненайденные 1С может
+// пропустить или отдать с found=false.
+type ResolvedRef struct {
+	Type  string `json:"type"`
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Found *bool  `json:"found,omitempty"`
+}
+
+// ResolveRefsResponse — ответ POST /mcp/resolve/refs.
+type ResolveRefsResponse struct {
+	Items []ResolvedRef `json:"items"`
 }
 
 // AuthStatusRequest — тело POST /mcp/auth/status к 1С.
@@ -810,6 +839,9 @@ type AuthStatusResponse struct {
 	Active     bool     `json:"active"`
 	Scopes     []string `json:"scopes"`
 	KeyVersion string   `json:"key_version,omitempty"`
+	// Anonymous — текущий признак «без имён». nil — поле не прислано: цепочка сохраняет
+	// признак, с которым вошла (иначе забытое в 1С поле снимало бы режим).
+	Anonymous *bool `json:"anonymous,omitempty"`
 }
 
 // SchemaFacets — грани схемы одного инструмента, которые профиль базы просит вырезать

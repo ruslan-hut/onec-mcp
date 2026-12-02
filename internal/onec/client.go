@@ -135,6 +135,9 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 		req.Header.Set("X-MCP-Sub", auth.Sub)
 		// Comma-separated, чтобы парсинг в 1С был прямолинейным (см. RequireScope в HTTPServices/MCP).
 		req.Header.Set("X-MCP-Scopes", strings.Join(auth.Scopes, ","))
+		if auth.Anonymous {
+			req.Header.Set(HeaderAnonymous, "1")
+		}
 	}
 
 	start := time.Now()
@@ -147,6 +150,9 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 	// падала с невнятным «context deadline exceeded» вместо того, чтобы просто досчитаться.
 	httpClient := c.httpClient
 	if strings.HasPrefix(path, "/mcp/reports/") || strings.HasPrefix(path, "/mcp/admin/") {
+		httpClient = c.httpReportClient
+	}
+	if path == pathResolveRefs {
 		httpClient = c.httpReportClient
 	}
 	if path == "/mcp/admin/"+AdminQuery {
@@ -201,7 +207,7 @@ func (c *Client) ResolveCustomer(ctx context.Context, query string, limit int, i
 	if includeGroups {
 		cacheKey = "customer+groups"
 	}
-	if cached, ok := c.resolveCache.Get(cacheKey, query, limit); ok {
+	if cached, ok := c.cacheGet(ctx, cacheKey, query, limit); ok {
 		var resp ResolveCustomerResponse
 		if err := json.Unmarshal(cached, &resp); err == nil {
 			return &resp, nil
@@ -215,9 +221,30 @@ func (c *Client) ResolveCustomer(ctx context.Context, query string, limit int, i
 	}
 
 	if payload, err := json.Marshal(&resp); err == nil {
-		c.resolveCache.Set(cacheKey, query, limit, payload)
+		c.cacheSet(ctx, cacheKey, query, limit, payload)
 	}
 	return &resp, nil
+}
+
+// HeaderAnonymous — заголовок режима «без имён»: 1С сама не отдаёт наименования справочников,
+// имена пользователей и свободный текст там, где гейт их не распознает (тексты ошибок и т.п.).
+const HeaderAnonymous = "X-MCP-Anonymous"
+
+// cacheGet / cacheSet разводят кэш резолвов по режиму «без имён»: в этом режиме 1С отвечает
+// иначе, и общий ключ отдал бы урезанную выдачу обычным учёткам (и наоборот).
+func (c *Client) cacheGet(ctx context.Context, entity, query string, limit int) ([]byte, bool) {
+	return c.resolveCache.Get(cacheEntity(ctx, entity), query, limit)
+}
+
+func (c *Client) cacheSet(ctx context.Context, entity, query string, limit int, payload []byte) {
+	c.resolveCache.Set(cacheEntity(ctx, entity), query, limit, payload)
+}
+
+func cacheEntity(ctx context.Context, entity string) string {
+	if auth := oauth.FromContext(ctx); auth != nil && auth.Anonymous {
+		return "anon:" + entity
+	}
+	return entity
 }
 
 // scopeReportCost — дубль mcp.ScopeReportCost: пакет onec не может импортировать mcp
@@ -243,7 +270,7 @@ func (c *Client) ResolveWarehouse(ctx context.Context, query string, limit int) 
 	if costScoped(ctx) {
 		cacheKey = "warehouse+production"
 	}
-	if cached, ok := c.resolveCache.Get(cacheKey, query, limit); ok {
+	if cached, ok := c.cacheGet(ctx, cacheKey, query, limit); ok {
 		var resp ResolveWarehouseResponse
 		if err := json.Unmarshal(cached, &resp); err == nil {
 			return &resp, nil
@@ -257,7 +284,7 @@ func (c *Client) ResolveWarehouse(ctx context.Context, query string, limit int) 
 	}
 
 	if payload, err := json.Marshal(&resp); err == nil {
-		c.resolveCache.Set(cacheKey, query, limit, payload)
+		c.cacheSet(ctx, cacheKey, query, limit, payload)
 	}
 	return &resp, nil
 }
@@ -271,7 +298,7 @@ func (c *Client) ResolveMaterial(ctx context.Context, query string, limit int, i
 	if includeGroups {
 		cacheKey = "material+groups"
 	}
-	if cached, ok := c.resolveCache.Get(cacheKey, query, limit); ok {
+	if cached, ok := c.cacheGet(ctx, cacheKey, query, limit); ok {
 		var resp ResolveMaterialResponse
 		if err := json.Unmarshal(cached, &resp); err == nil {
 			return &resp, nil
@@ -285,7 +312,7 @@ func (c *Client) ResolveMaterial(ctx context.Context, query string, limit int, i
 	}
 
 	if payload, err := json.Marshal(&resp); err == nil {
-		c.resolveCache.Set(cacheKey, query, limit, payload)
+		c.cacheSet(ctx, cacheKey, query, limit, payload)
 	}
 	return &resp, nil
 }
@@ -295,7 +322,7 @@ func (c *Client) ResolveProduct(ctx context.Context, query string, limit int, in
 	if includeGroups {
 		cacheKey = "product+groups"
 	}
-	if cached, ok := c.resolveCache.Get(cacheKey, query, limit); ok {
+	if cached, ok := c.cacheGet(ctx, cacheKey, query, limit); ok {
 		var resp ResolveProductResponse
 		if err := json.Unmarshal(cached, &resp); err == nil {
 			return &resp, nil
@@ -309,13 +336,13 @@ func (c *Client) ResolveProduct(ctx context.Context, query string, limit int, in
 	}
 
 	if payload, err := json.Marshal(&resp); err == nil {
-		c.resolveCache.Set(cacheKey, query, limit, payload)
+		c.cacheSet(ctx, cacheKey, query, limit, payload)
 	}
 	return &resp, nil
 }
 
 func (c *Client) ResolveSalesChannel(ctx context.Context, query string, limit int) (*ResolveSalesChannelResponse, error) {
-	if cached, ok := c.resolveCache.Get("sales_channel", query, limit); ok {
+	if cached, ok := c.cacheGet(ctx, "sales_channel", query, limit); ok {
 		var resp ResolveSalesChannelResponse
 		if err := json.Unmarshal(cached, &resp); err == nil {
 			return &resp, nil
@@ -329,7 +356,7 @@ func (c *Client) ResolveSalesChannel(ctx context.Context, query string, limit in
 	}
 
 	if payload, err := json.Marshal(&resp); err == nil {
-		c.resolveCache.Set("sales_channel", query, limit, payload)
+		c.cacheSet(ctx, "sales_channel", query, limit, payload)
 	}
 	return &resp, nil
 }
@@ -339,7 +366,7 @@ func (c *Client) ResolveSalesChannel(ctx context.Context, query string, limit in
 // вызывающего: иначе выдача одной учётки досталась бы другой с иным списком разрешённых фирм.
 func (c *Client) ResolveFirm(ctx context.Context, query string, limit int) (*ResolveFirmResponse, error) {
 	cacheKey := "firm|" + firmCacheScope(ctx)
-	if cached, ok := c.resolveCache.Get(cacheKey, query, limit); ok {
+	if cached, ok := c.cacheGet(ctx, cacheKey, query, limit); ok {
 		var resp ResolveFirmResponse
 		if err := json.Unmarshal(cached, &resp); err == nil {
 			return &resp, nil
@@ -353,7 +380,7 @@ func (c *Client) ResolveFirm(ctx context.Context, query string, limit int) (*Res
 	}
 
 	if payload, err := json.Marshal(&resp); err == nil {
-		c.resolveCache.Set(cacheKey, query, limit, payload)
+		c.cacheSet(ctx, cacheKey, query, limit, payload)
 	}
 	return &resp, nil
 }
@@ -369,7 +396,7 @@ func firmCacheScope(ctx context.Context) string {
 }
 
 func (c *Client) ResolveCash(ctx context.Context, query string, limit int) (*ResolveCashResponse, error) {
-	if cached, ok := c.resolveCache.Get("cash", query, limit); ok {
+	if cached, ok := c.cacheGet(ctx, "cash", query, limit); ok {
 		var resp ResolveCashResponse
 		if err := json.Unmarshal(cached, &resp); err == nil {
 			return &resp, nil
@@ -383,7 +410,7 @@ func (c *Client) ResolveCash(ctx context.Context, query string, limit int) (*Res
 	}
 
 	if payload, err := json.Marshal(&resp); err == nil {
-		c.resolveCache.Set("cash", query, limit, payload)
+		c.cacheSet(ctx, "cash", query, limit, payload)
 	}
 	return &resp, nil
 }
@@ -395,7 +422,7 @@ func (c *Client) ResolveCostArticle(ctx context.Context, query string, limit int
 	if includeGroups {
 		cacheKey = "cost_article+groups"
 	}
-	if cached, ok := c.resolveCache.Get(cacheKey, query, limit); ok {
+	if cached, ok := c.cacheGet(ctx, cacheKey, query, limit); ok {
 		var resp ResolveCostArticleResponse
 		if err := json.Unmarshal(cached, &resp); err == nil {
 			return &resp, nil
@@ -409,13 +436,13 @@ func (c *Client) ResolveCostArticle(ctx context.Context, query string, limit int
 	}
 
 	if payload, err := json.Marshal(&resp); err == nil {
-		c.resolveCache.Set(cacheKey, query, limit, payload)
+		c.cacheSet(ctx, cacheKey, query, limit, payload)
 	}
 	return &resp, nil
 }
 
 func (c *Client) ResolveOperation(ctx context.Context, query string, limit int) (*ResolveOperationResponse, error) {
-	if cached, ok := c.resolveCache.Get("operation", query, limit); ok {
+	if cached, ok := c.cacheGet(ctx, "operation", query, limit); ok {
 		var resp ResolveOperationResponse
 		if err := json.Unmarshal(cached, &resp); err == nil {
 			return &resp, nil
@@ -429,7 +456,7 @@ func (c *Client) ResolveOperation(ctx context.Context, query string, limit int) 
 	}
 
 	if payload, err := json.Marshal(&resp); err == nil {
-		c.resolveCache.Set("operation", query, limit, payload)
+		c.cacheSet(ctx, "operation", query, limit, payload)
 	}
 	return &resp, nil
 }
@@ -621,6 +648,20 @@ func (c *Client) AdminData(ctx context.Context, action string, body any) (json.R
 		return nil, err
 	}
 	return resp, nil
+}
+
+const pathResolveRefs = "/mcp/resolve/refs"
+
+// ResolveRefs разворачивает ссылки {type,id} в представления — пакетом, для OpsCore, который
+// показывает людям имена в отчётах агента аудита. Идёт на таймауте отчётов: пакет до 500
+// ссылок разных типов — несколько запросов в 1С, а не один поиск. Не кэшируется: кэш держит
+// OpsCore, а гейт не должен хранить имена дольше запроса.
+func (c *Client) ResolveRefs(ctx context.Context, items []Ref) (*ResolveRefsResponse, error) {
+	var resp ResolveRefsResponse
+	if err := c.doRequest(ctx, http.MethodPost, pathResolveRefs, ResolveRefsRequest{Items: items}, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }
 
 // VerifyMCPKey проверяет MCP-ключ через 1С. Возвращает APIError со статусом 401, если ключ невалиден —

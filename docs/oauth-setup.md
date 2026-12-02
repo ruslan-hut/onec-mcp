@@ -143,6 +143,7 @@ oauth:
     authorize_per_minute: 10
     register_per_minute: 30
     token_per_minute: 120
+    refs_per_minute: 60
 ```
 
 **Баз 1С в конфиге нет.** Они лежат в SQLite и заводятся через веб-интерфейс `/admin` —

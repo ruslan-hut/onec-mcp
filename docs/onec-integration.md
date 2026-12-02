@@ -191,6 +191,7 @@ Request `{"key": "<MCP key>"}`. A valid key returns `200`:
 | `name` | string | Display name |
 | `scopes` | string[] | OAuth scopes of the account |
 | `key_version` | string, optional | Opaque marker of the current key (hash or issue date of `КлючДоступа`); must change when the key is reissued |
+| `anonymous` | bool, optional | The account is in **anonymous mode** (see below). Absent = `false` |
 
 Any non-2xx means "invalid key". The gate caches positive answers for 5 minutes per key.
 
@@ -205,6 +206,7 @@ TTL per session). Response `200`:
 | `active` | bool | `false` for a deactivated, deleted **or unknown** account |
 | `scopes` | string[] | Current scopes of the account |
 | `key_version` | string, optional | Same marker as in `/auth/verify` |
+| `anonymous` | bool, optional | Current anonymous-mode flag. **Always send it** for an account that has it set |
 
 How the gate reacts:
 
@@ -221,6 +223,109 @@ How the gate reacts:
 
 Chains started before `key_version` existed adopt the marker on their first refresh; a key
 reissued before that refresh goes unnoticed for such a chain.
+
+`anonymous` on refresh: `true` / `false` replace the chain's flag; a **missing** field keeps the
+flag the chain logged in with — a status that forgot the field must not lift the mode. To lift
+it, send `false` (or let the user log in again).
+
+## Anonymous mode (account flag)
+
+An MCP account (`MCP_Accounts`) can carry the flag «анонимно». It is meant for the autonomous
+audit agent: the agent must see 1C data **without catalog names and without user names** —
+only UUIDs; amounts, enum values, operation kinds, metadata and document number + date stay.
+People see the names later in OpsCore, which resolves the UUIDs through
+`POST /mcp/resolve/refs` with its own key (below).
+
+The flag is an **account attribute, not a scope**: it comes in `anonymous` of `/auth/verify`
+and `/auth/status`, is stored in every token of the chain and checked on every call. A client
+cannot drop it by requesting a narrower `scope`.
+
+### `X-MCP-Anonymous: 1`
+
+Every call made on behalf of an anonymous account carries this header (next to `X-MCP-Sub` /
+`X-MCP-Scopes`). The gate cleans every tool response itself (rules below), so the header is the
+**second** line of defence — for what the gate cannot recognise. With the header 1C must:
+
+- render references to catalogs and other non-document objects as `{id, type}` without
+  `label` — everywhere, including `applied_filters`, report cells and `query` values;
+  `Document.*` keeps its presentation (number + date), enum values keep `{label, type}`;
+- not put names into error texts (`{error, message}`): an ambiguous `catalog_item` /
+  `document_card` lookup lists the candidates' ids only, posting errors quoted from the event
+  log do not reach the message;
+- event log / object history: return the author as `user_id` (UUID of the **infobase user**,
+  `ПользователиИнформационнойБазы`) without `user`; `matched_users` as `[{id}]` or not at all;
+  `comment` empty or omitted; for `object` also return `object_type` (`Document.<Name>`,
+  `Catalog.<Name>`, …) and `object_id` — the gate keeps the presentation only for documents;
+- free-text attributes (Комментарий, Примечание, Описание, addresses, phones, names of
+  recipients/drivers, ИНН/ЕДРПОУ…) — empty or omitted;
+- resolvers: search by name still works, candidates come back without `label` / `phone` / `city`.
+
+Users are identified by the **infobase user UUID** (the id the event log stores). Document
+attributes that point at `Catalog.Пользователи` (Автор, Изменил) are ordinary catalog
+references `{id, type: "Catalog.Пользователи"}`; both kinds can be resolved by
+`/mcp/resolve/refs` (`type: "User"` for the infobase user).
+
+### What the gate does regardless of 1C
+
+In anonymous mode the gate passes every tool response through one filter (`internal/mcp/anonymize.go`):
+
+| Where | Rule |
+|-------|------|
+| any `{id, label, type}` / `{id, presentation, object_type}` | `label`, `presentation`, `name`, `description`, `full_name`, `title` removed unless `type` is `Document.*`, `Enum.*` or in the database's allowlist of classifiers (admin: «Режим «без имён»») |
+| any `{id, label}` without `type` (resolver candidates, `applied_filters`) | `label` removed; exception: `resolve_operation` (виды движения денег) |
+| strings under `attributes`, `tables`, `records`, `header`, `candidates`, `rows` | masked as `<text:N>` (empty stays empty); kept: dates, UUIDs and the keys `number`, `date`, `code`, `unit`, `Артикул`, `Единица`, `НомерДокумента` |
+| `document_card`, `catalog_item`, `register_records`, `query`, `product_details` | every string of the response masked by the same rule, except `columns` / `fields` (metadata) |
+| `comment`, `error` anywhere | masked |
+| `events[]` | `user` removed, `user_id` kept, `comment` masked, `object` kept only with `object_type: Document.*` |
+| `matched_users` | reduced to `[{id, type: "User"}]` when 1C sends ids, removed otherwise |
+| a response that is not JSON | withheld (tool error) |
+
+Error texts from 1C are not JSON and pass through as they are — keeping names out of them is
+1C's part.
+
+## Endpoint: Resolve refs (UUID → name, for OpsCore)
+
+```
+POST {base_url}/mcp/resolve/refs
+Content-Type: application/json
+X-MCP-Sub: <sub of the OpsCore account>
+X-MCP-Scopes: mcp:resolve:refs
+```
+
+Turns references from the audit agent's reports back into names for people in OpsCore. Called
+by the gate for `POST /{slug}/refs/resolve` (see `docs/api.md`); the gate has already checked
+the key, the scope `mcp:resolve:refs` and that the account is **not** anonymous. 1C re-checks
+the scope from `X-MCP-Scopes` and must refuse (`403`) when the calling account is anonymous.
+
+Request:
+
+```json
+{"items": [
+  {"type": "Catalog.Контрагенты", "id": "11111111-2222-4333-8444-555555555555"},
+  {"type": "Document.ПриходнаяНакладная", "id": "99999999-8888-4777-8666-555555555555"},
+  {"type": "User", "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}
+]}
+```
+
+- `type` — the English metadata prefix as in `document_card` / `query` (`Catalog.`, `Document.`,
+  `ChartOfAccounts.`, `ChartOfCharacteristicTypes.`, `ChartOfCalculationTypes.`, `ExchangePlan.`,
+  `BusinessProcess.`, `Task.`) + metadata name, or `User` for an infobase user;
+- `id` — UUID, lower case, 36 chars; up to 500 items, already de-duplicated by the gate.
+
+Response `200`:
+
+```json
+{"items": [
+  {"type": "Catalog.Контрагенты", "id": "11111111-2222-4333-8444-555555555555", "label": "ФОП …"},
+  {"type": "Document.ПриходнаяНакладная", "id": "99999999-…", "label": "Прибуткова накладна №А-0042 (01.12.2026)"},
+  {"type": "User", "id": "aaaaaaaa-…", "label": "Коваленко Ірина"}
+]}
+```
+
+`label` — the object's presentation (`Представление`), for a user — its full name. An unknown
+type, a missing object or an empty ref may be omitted or returned with `"found": false`; the
+gate reports it to OpsCore as `found: false`. Do not fail the whole batch because of one bad item.
+Group by type and read each type with one query (`ГДЕ Ссылка В (&Список)`).
 
 ## Tenant Header
 
@@ -844,10 +949,11 @@ Content-Type: application/json
 | `period` | object | Effective window (ISO 8601). |
 | `count` | integer | Number of events returned. |
 | `events` | array | Log records, chronological (oldest first). |
-| `events[].user` / `user_id` | string | Author of the event and their IB-user UUID (the id the log stores as the author). |
+| `events[].user` / `user_id` | string | Author of the event and their IB-user UUID (the id the log stores as the author). In anonymous mode — `user_id` only. |
 | `events[].event` | string | Technical event name (e.g. `_$Data$_.Post`). |
 | `events[].event_presentation` | string | Human-readable action (Создание / Изменение / Проведение / Отмена проведения / Удаление). |
 | `events[].object` | string | Presentation of the affected data. |
+| `events[].object_type` / `object_id` | string | Full metadata name (`Document.<Name>`, `Catalog.<Name>`) and UUID of the affected data, when it is a reference. Needed for anonymous mode: the gate keeps `object` only for documents. |
 | `matched_users` | array | Present only when `user` was given — the users the filter matched. |
 | `note` | string | Present when nothing matched (e.g. unknown user). |
 

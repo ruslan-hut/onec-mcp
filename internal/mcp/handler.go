@@ -23,6 +23,7 @@ type Handler struct {
 	cfg         *config.Config
 	logger      *slog.Logger
 	bearerToken string
+	anon        *anonymizer
 }
 
 func NewHandler(onecClient *onec.Client, cfg *config.Config, bearerToken string, logger *slog.Logger) *Handler {
@@ -31,7 +32,15 @@ func NewHandler(onecClient *onec.Client, cfg *config.Config, bearerToken string,
 		cfg:         cfg,
 		logger:      logger,
 		bearerToken: bearerToken,
+		anon:        newAnonymizer(nil),
 	}
+}
+
+// WithAnonLabelTypes задаёт классификаторы базы, чьи наименования видны и учётке в режиме
+// «без имён» (tenant.AnonLabelTypes).
+func (h *Handler) WithAnonLabelTypes(types []string) *Handler {
+	h.anon = newAnonymizer(types)
+	return h
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -327,6 +336,20 @@ func (h *Handler) handleToolsCall(r *http.Request, req Request) *Response {
 			Content: []ContentBlock{TextContent(err.Error())},
 			IsError: true,
 		})
+	}
+
+	// Режим «без имён» — признак учётки из токена, не запрошенный scope: клиент его не снимет.
+	if auth != nil && auth.Anonymous {
+		clean, aerr := h.anon.apply(params.Name, result)
+		if aerr != nil {
+			h.logger.Error("tool.anonymize.failed", "tool", params.Name, "sub", auth.Sub, "error", aerr)
+			h.auditToolCall(auth, params.Name, false, "anonymize_failed", started)
+			return NewResponse(req.ID, &CallToolResult{
+				Content: []ContentBlock{TextContent(aerr.Error())},
+				IsError: true,
+			})
+		}
+		result = clean
 	}
 
 	h.auditToolCall(auth, params.Name, true, "", started)

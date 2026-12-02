@@ -290,6 +290,22 @@ var formTemplate = template.Must(template.New("form").Parse(`<!doctype html>
   </fieldset>
 
   <fieldset>
+    <legend>Режим «без имён»</legend>
+    <div class="field">
+      <label for="anon_label_types">Справочники с наименованиями</label>
+      <textarea id="anon_label_types" name="anon_label_types" rows="2"
+                placeholder="Catalog.Валюты Catalog.Налоги ChartOfCharacteristicTypes.ТипыЦен">{{range $i, $s := .T.AnonLabelTypes}}{{if $i}} {{end}}{{$s}}{{end}}</textarea>
+      <span class="hint">
+        Учётке с признаком «анонимно» в 1С ссылки на справочники приходят только как UUID.
+        Здесь — классификаторы без личных данных, чьи наименования ей всё же видны
+        (статусы, налоги, валюты). Тип целиком, как в ответах 1С. Справочники с людьми
+        (<code>Catalog.Пользователи</code>, <code>Catalog.ФизическиеЛица</code>, контрагенты, фирмы-ФОП)
+        сюда не вносить — их имена уйдут учётке аудита.
+      </span>
+    </div>
+  </fieldset>
+
+  <fieldset>
     <legend>Заголовок тенанта 1С</legend>
     <div class="row">
       <div class="field">

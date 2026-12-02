@@ -123,6 +123,14 @@ func (s *Storage) migrate() error {
 		}
 	}
 
+	// anonymous — признак учётки «без имён» (режим аудита): фиксируется в коде, в каждом токене
+	// цепочки и проверяется на каждом вызове. Не scope — клиент не может его снять, сузив запрос.
+	for _, table := range []string{"auth_codes", "access_tokens", "refresh_tokens"} {
+		if err := s.addColumnIfMissing(table, "anonymous", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+
 	// У refresh_tokens revoked есть с самого начала; access_tokens его не имели — гасить их
 	// досрочно было незачем, пока не появился отзыв семьи.
 	if err := s.addColumnIfMissing("access_tokens", "revoked", "INTEGER NOT NULL DEFAULT 0"); err != nil {
@@ -300,10 +308,10 @@ func (s *Storage) CreateAuthCode(ctx context.Context, a *AuthCode) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO auth_codes
 			(code, tenant, client_id, redirect_uri, code_challenge, code_challenge_method,
-			 sub, scope, resource, key_version, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 sub, scope, resource, key_version, anonymous, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		hashKey(a.Code), a.Tenant, a.ClientID, a.RedirectURI, a.CodeChallenge, a.CodeChallengeMethod,
-		a.Sub, a.Scope, a.Resource, a.KeyVersion, a.ExpiresAt.Unix(),
+		a.Sub, a.Scope, a.Resource, a.KeyVersion, boolToInt(a.Anonymous), a.ExpiresAt.Unix(),
 	)
 	return err
 }
@@ -321,14 +329,15 @@ func (s *Storage) ConsumeAuthCode(ctx context.Context, tenant, code string) (*Au
 		a         AuthCode
 		expiresAt int64
 		resource  sql.NullString
+		anonymous int
 	)
 	hashed := hashKey(code)
 	err = tx.QueryRowContext(ctx,
 		`SELECT code, tenant, client_id, redirect_uri, code_challenge, code_challenge_method,
-		        sub, scope, resource, key_version, expires_at
+		        sub, scope, resource, key_version, anonymous, expires_at
 		 FROM auth_codes WHERE code = ? AND tenant = ?`, hashed, tenant,
 	).Scan(&a.Code, &a.Tenant, &a.ClientID, &a.RedirectURI, &a.CodeChallenge, &a.CodeChallengeMethod,
-		&a.Sub, &a.Scope, &resource, &a.KeyVersion, &expiresAt)
+		&a.Sub, &a.Scope, &resource, &a.KeyVersion, &anonymous, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -352,6 +361,7 @@ func (s *Storage) ConsumeAuthCode(ctx context.Context, tenant, code string) (*Au
 	}
 
 	a.Resource = resource.String
+	a.Anonymous = anonymous != 0
 	a.ExpiresAt = time.Unix(expiresAt, 0)
 	return &a, nil
 }
@@ -360,9 +370,9 @@ func (s *Storage) ConsumeAuthCode(ctx context.Context, tenant, code string) (*Au
 
 func (s *Storage) CreateAccessToken(ctx context.Context, t *AccessToken) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO access_tokens (token, tenant, client_id, sub, scope, resource, family, expires_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		hashKey(t.Token), t.Tenant, t.ClientID, t.Sub, t.Scope, t.Resource, t.Family,
+		`INSERT INTO access_tokens (token, tenant, client_id, sub, scope, resource, family, anonymous, expires_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		hashKey(t.Token), t.Tenant, t.ClientID, t.Sub, t.Scope, t.Resource, t.Family, boolToInt(t.Anonymous),
 		t.ExpiresAt.Unix(), t.CreatedAt.Unix(),
 	)
 	return err
@@ -378,11 +388,12 @@ func (s *Storage) GetActiveAccessToken(ctx context.Context, tenant, token string
 		resource  sql.NullString
 		family    sql.NullString
 		revoked   int
+		anonymous int
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT token, tenant, client_id, sub, scope, resource, family, revoked, expires_at, created_at
+		`SELECT token, tenant, client_id, sub, scope, resource, family, anonymous, revoked, expires_at, created_at
 		 FROM access_tokens WHERE token = ? AND tenant = ?`, hashKey(token), tenant,
-	).Scan(&t.Token, &t.Tenant, &t.ClientID, &t.Sub, &t.Scope, &resource, &family, &revoked,
+	).Scan(&t.Token, &t.Tenant, &t.ClientID, &t.Sub, &t.Scope, &resource, &family, &anonymous, &revoked,
 		&expiresAt, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -396,6 +407,7 @@ func (s *Storage) GetActiveAccessToken(ctx context.Context, tenant, token string
 	}
 	t.Token = token
 	t.Family = family.String
+	t.Anonymous = anonymous != 0
 	t.Resource = resource.String
 	t.ExpiresAt = time.Unix(expiresAt, 0)
 	t.CreatedAt = time.Unix(createdAt, 0)
@@ -413,9 +425,10 @@ func (s *Storage) CreateRefreshToken(ctx context.Context, t *RefreshToken) error
 	}
 
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO refresh_tokens (token, tenant, client_id, sub, scope, resource, rotated_from, family, key_version, revoked, expires_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO refresh_tokens (token, tenant, client_id, sub, scope, resource, rotated_from, family, key_version, anonymous, revoked, expires_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		hashKey(t.Token), t.Tenant, t.ClientID, t.Sub, t.Scope, t.Resource, rotatedFrom, t.Family, t.KeyVersion,
+		boolToInt(t.Anonymous),
 		boolToInt(t.Revoked), t.ExpiresAt.Unix(), t.CreatedAt.Unix(),
 	)
 	return err
@@ -443,13 +456,14 @@ func (s *Storage) ConsumeRefreshToken(ctx context.Context, tenant, token string)
 		resource    sql.NullString
 		rotatedFrom sql.NullString
 		family      sql.NullString
+		anonymous   int
 	)
 	hashed := hashKey(token)
 	err = tx.QueryRowContext(ctx,
-		`SELECT token, tenant, client_id, sub, scope, resource, rotated_from, family, key_version, revoked, expires_at, created_at
+		`SELECT token, tenant, client_id, sub, scope, resource, rotated_from, family, key_version, anonymous, revoked, expires_at, created_at
 		 FROM refresh_tokens WHERE token = ? AND tenant = ?`, hashed, tenant,
 	).Scan(&t.Token, &t.Tenant, &t.ClientID, &t.Sub, &t.Scope, &resource, &rotatedFrom, &family,
-		&t.KeyVersion, &revoked, &expiresAt, &createdAt)
+		&t.KeyVersion, &anonymous, &revoked, &expiresAt, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -461,6 +475,7 @@ func (s *Storage) ConsumeRefreshToken(ctx context.Context, tenant, token string)
 	t.Resource = resource.String
 	t.RotatedFrom = rotatedFrom.String
 	t.Family = family.String
+	t.Anonymous = anonymous != 0
 	t.ExpiresAt = time.Unix(expiresAt, 0)
 	t.CreatedAt = time.Unix(createdAt, 0)
 
@@ -493,11 +508,12 @@ func (s *Storage) PeekRefreshToken(ctx context.Context, tenant, token string) (*
 		t         RefreshToken
 		expiresAt int64
 		revoked   int
+		anonymous int
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT client_id, sub, scope, family, key_version, revoked, expires_at
+		`SELECT client_id, sub, scope, family, key_version, anonymous, revoked, expires_at
 		 FROM refresh_tokens WHERE token = ? AND tenant = ?`, hashKey(token), tenant,
-	).Scan(&t.ClientID, &t.Sub, &t.Scope, &t.Family, &t.KeyVersion, &revoked, &expiresAt)
+	).Scan(&t.ClientID, &t.Sub, &t.Scope, &t.Family, &t.KeyVersion, &anonymous, &revoked, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -509,6 +525,7 @@ func (s *Storage) PeekRefreshToken(ctx context.Context, tenant, token string) (*
 	}
 	t.Token = token
 	t.Tenant = tenant
+	t.Anonymous = anonymous != 0
 	t.ExpiresAt = time.Unix(expiresAt, 0)
 	return &t, nil
 }

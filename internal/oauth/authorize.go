@@ -118,6 +118,7 @@ func (s *Server) authorizePOST(w http.ResponseWriter, r *http.Request) {
 		Scope:               allowedScope,
 		Resource:            s.resource(),
 		KeyVersion:          user.KeyVersion,
+		Anonymous:           user.Anonymous,
 		ExpiresAt:           now.Add(s.cfg.AuthCodeTTL),
 	}
 	if err := s.storage.CreateAuthCode(r.Context(), authCode); err != nil {

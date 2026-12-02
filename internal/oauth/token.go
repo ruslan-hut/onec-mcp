@@ -88,7 +88,7 @@ func (s *Server) tokenAuthorizationCode(w http.ResponseWriter, r *http.Request) 
 
 	// Обмен кода — начало новой цепочки, family заводится внутри issueTokens.
 	access, refresh, err := s.issueTokens(r.Context(), clientID, authCode.Sub, authCode.Scope, effectiveResource,
-		"", "", authCode.KeyVersion)
+		"", "", authCode.KeyVersion, authCode.Anonymous)
 	if err != nil {
 		s.logger.Error("oauth.token.issue_failed", "grant_type", "authorization_code", "error", err)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to issue tokens")
@@ -181,7 +181,13 @@ func (s *Server) tokenRefreshToken(w http.ResponseWriter, r *http.Request) {
 	// scope при refresh может быть только сужен — никаких новых scope клиент не получает
 	newScope := oldRefresh.Scope
 	keyVersion := oldRefresh.KeyVersion
+	anonymous := oldRefresh.Anonymous
 	if status != nil {
+		// Признак «без имён» берётся из свежего статуса. Поле, которого 1С не прислала, режим
+		// не снимает: снять его может только явное anonymous=false от 1С, не клиент.
+		if status.Anonymous != nil {
+			anonymous = *status.Anonymous
+		}
 		// Права, урезанные в 1С, урезаются и у цепочки; добавленные приходят только с новым входом.
 		newScope = intersectScopes(newScope, status.Scopes)
 		if keyVersion == "" {
@@ -204,7 +210,7 @@ func (s *Server) tokenRefreshToken(w http.ResponseWriter, r *http.Request) {
 	// Ротация продолжает ту же цепочку — family наследуется, иначе отзыв при replay
 	// доставал бы только до места разрыва.
 	access, refresh, err := s.issueTokens(r.Context(), clientID, oldRefresh.Sub, newScope, s.resource(),
-		oldRefresh.Token, oldRefresh.Family, keyVersion)
+		oldRefresh.Token, oldRefresh.Family, keyVersion, anonymous)
 	if err != nil {
 		s.logger.Error("oauth.token.issue_failed", "grant_type", "refresh_token", "error", err)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to issue tokens")
@@ -216,6 +222,7 @@ func (s *Server) tokenRefreshToken(w http.ResponseWriter, r *http.Request) {
 		"sub", oldRefresh.Sub,
 		"client_id", clientID,
 		"scope", newScope,
+		"anonymous", anonymous,
 		"resource", s.resource(),
 	)
 
@@ -233,7 +240,7 @@ func (s *Server) tokenRefreshToken(w http.ResponseWriter, r *http.Request) {
 //
 // family связывает всю цепочку, выросшую из одного грант-события: при обмене кода заводится
 // новая, при ротации наследуется прежняя. По ней гасится доступ, если всплывёт replay.
-func (s *Server) issueTokens(ctx context.Context, clientID, sub, scope, resource, rotatedFrom, family, keyVersion string) (*AccessToken, *RefreshToken, error) {
+func (s *Server) issueTokens(ctx context.Context, clientID, sub, scope, resource, rotatedFrom, family, keyVersion string, anonymous bool) (*AccessToken, *RefreshToken, error) {
 	accessStr, err := randomToken()
 	if err != nil {
 		return nil, nil, err
@@ -257,6 +264,7 @@ func (s *Server) issueTokens(ctx context.Context, clientID, sub, scope, resource
 		Scope:     scope,
 		Resource:  resource,
 		Family:    family,
+		Anonymous: anonymous,
 		ExpiresAt: now.Add(s.cfg.AccessTokenTTL),
 		CreatedAt: now,
 	}
@@ -274,6 +282,7 @@ func (s *Server) issueTokens(ctx context.Context, clientID, sub, scope, resource
 		RotatedFrom: rotatedFrom,
 		Family:      family,
 		KeyVersion:  keyVersion,
+		Anonymous:   anonymous,
 		Revoked:     false,
 		ExpiresAt:   now.Add(s.cfg.RefreshTokenTTL),
 		CreatedAt:   now,

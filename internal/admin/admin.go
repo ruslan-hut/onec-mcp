@@ -273,6 +273,7 @@ func parseForm(r *http.Request) (*tenant.Tenant, error) {
 
 		DefaultScopes:   splitScopes(r.PostForm.Get("default_scopes")),
 		SupportedScopes: splitScopes(r.PostForm.Get("supported_scopes")),
+		AnonLabelTypes:  splitScopes(r.PostForm.Get("anon_label_types")),
 	}
 
 	var err error

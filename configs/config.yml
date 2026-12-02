@@ -55,6 +55,7 @@ oauth:
     authorize_per_minute: 10
     register_per_minute: 30
     token_per_minute: 120
+    refs_per_minute: 60
 
 # Баз 1С в конфиге нет — они хранятся в SQLite и заводятся через /admin.
 # На чистой БД гейт поднимется без единого маршрута, кроме /health и /admin: это нормально,
