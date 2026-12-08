@@ -1071,6 +1071,28 @@ Both amount measures are stored pre-converted by 1C, no rate handling is needed.
 
 ---
 
+## Price Tools (price types & price lists)
+
+Two tools gated by **`mcp:report:prices`**. Every price type carries a category
+(`purchase | cost | wholesale | retail | rrp | other`) kept in 1C; `purchase` and `cost` types
+are visible only together with `mcp:report:cost`, and a type nobody has classified is closed to
+everyone. The gate does not know categories — 1C filters `resolve_price_type` and refuses
+`price_list` for a closed type with `permission_denied` (403), never with an empty result.
+
+### `resolve_price_type`
+
+`query` (name or code; empty lists all; a UUID looks up one type), `limit` (default 50),
+`include_inactive`. Returns `{candidates:[{id, label, code, currency{code}, vat_included,
+category, calculation, base_price_type, markup_percent, is_active, last_set_at}]}`.
+
+### `price_list`
+
+`price_type_ids` (1-10, required), `date`, `filters{product_ids, product_status, markets}`,
+`only_with_price` (default true), `layout` (`long` | `wide`), `currency` (`native` | `base`),
+`sort[{field, dir}]`, `top` (default 1000, max 5000), `offset`. Returns `date`,
+`applied_filters`, `total_rows`, `has_more`, `rows`. Unknown price type ids fail with
+`invalid_price_type` (400).
+
 ## Production Tools (bills of materials & manufacturing)
 
 Ten tools gated by the **`mcp:report:cost`** scope — the same permission that unlocks the

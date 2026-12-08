@@ -324,6 +324,10 @@ func (h *Handler) handleToolsCall(r *http.Request, req Request) *Response {
 		result, err = h.callProductionReport(r, onec.ReportProductionConsumption, params.Arguments)
 	case ToolProductionDocumentDetail:
 		result, err = h.callProductionDocument(r, params.Arguments)
+	case ToolResolvePriceType:
+		result, err = h.callPriceReport(r, onec.ReportPriceTypes, params.Arguments)
+	case ToolPriceList:
+		result, err = h.callPriceReport(r, onec.ReportPriceList, params.Arguments)
 	default:
 		h.auditToolCall(auth, params.Name, false, "unknown_tool", started)
 		return InvalidParams(req.ID, "unknown tool: "+params.Name)
@@ -1353,6 +1357,25 @@ func (h *Handler) callProductionDocument(r *http.Request, args any) (*CallToolRe
 	req := &onec.ProductionDocumentRequest{DocumentID: a.DocumentID}
 
 	resp, err := h.onecClient.ProductionReport(r.Context(), onec.ReportProductionDocument, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return &CallToolResult{
+		Content: []ContentBlock{TextContent(string(resp))},
+	}, nil
+}
+
+// callPriceReport — прайсовые инструменты: тело уходит в 1С как есть. Пределы (1-10 типов цен,
+// top до 5000) и права на закупочные типы проверяет 1С: гейт не знает категорий типов цен,
+// а отказ 1С несёт имя параметра и предел.
+func (h *Handler) callPriceReport(r *http.Request, reportType string, args any) (*CallToolResult, error) {
+	body, ok := unstringifyJSON(args).(map[string]any)
+	if !ok {
+		body = map[string]any{}
+	}
+
+	resp, err := h.onecClient.ProductionReport(r.Context(), reportType, body)
 	if err != nil {
 		return nil, err
 	}

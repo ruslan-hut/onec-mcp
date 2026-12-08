@@ -43,6 +43,10 @@ const (
 	ToolProductionOutput         = "production_output"
 	ToolProductionConsumption    = "production_consumption"
 	ToolProductionDocumentDetail = "production_document"
+
+	// Прайсы: типы цен и цены номенклатуры.
+	ToolResolvePriceType = "resolve_price_type"
+	ToolPriceList        = "price_list"
 )
 
 // AllToolScopes — все права, которыми закрыты инструменты, в порядке первого появления
@@ -121,6 +125,11 @@ const ScopeAdminQuery = "mcp:admin:query"
 
 // QueryMaxLimit — потолок limit у query, тот же, что проверяет 1С.
 const QueryMaxLimit = 10000
+
+// ScopeReportPrices — типы цен и цены номенклатуры (resolve_price_type, price_list). Закупочные
+// и себестоимостные типы цен внутри этих инструментов дополнительно закрыты ScopeReportCost —
+// это решает 1С по категории типа цен и заголовку X-MCP-Scopes, гейт тип цены не знает.
+const ScopeReportPrices = "mcp:report:prices"
 
 // CostMeasures — меры, закрытые правом ScopeReportCost, по инструментам. Должны быть синхронны
 // с белыми списками мер в CommonModules/MCP (BSL) и со значениями enum в схемах ниже.
@@ -240,6 +249,9 @@ var ToolScopes = map[string]string{
 	ToolProductionOutput:         ScopeReportCost,
 	ToolProductionConsumption:    ScopeReportCost,
 	ToolProductionDocumentDetail: ScopeReportCost,
+	// Прайсы — своё право: оптовые и розничные цены нужны тем, кому себестоимость не положена.
+	ToolResolvePriceType: ScopeReportPrices,
+	ToolPriceList:        ScopeReportPrices,
 }
 
 func GetTools() []Tool {
@@ -1624,12 +1636,121 @@ func GetTools() []Tool {
 					"qty":         map[string]any{"type": "number", "description": "Quantity of product to cost (default: 1)."},
 					"price_type_id": map[string]any{
 						"type":        "string",
-						"description": "Price type UUID to value materials with. Defaults to «ЦенаЗакупки» (purchase price) — the same type the production document itself uses.",
+						"description": "Price type UUID to value materials with (from resolve_price_type). Defaults to «ЦенаЗакупки» (purchase price) — the same type the production document itself uses. The type actually applied comes back as price_type {id,label}.",
 					},
 					"matrix_id":           map[string]any{"type": "string", "description": "Narrow to one matrix variant."},
 					"composition_type_id": map[string]any{"type": "string", "description": "Narrow to one composition type."},
 					"production_group_id": map[string]any{"type": "string", "description": "Narrow to one production group."},
 				},
+			},
+		},
+		{
+			Name: ToolResolvePriceType,
+			Description: "Search price types (типы цен) by name or code; an empty query lists all of them. " +
+				"Each candidate carries id, label, code, currency {code} (ISO 4217), vat_included, category " +
+				"(purchase|cost|wholesale|retail|rrp|other), calculation (manual|calculated), base_price_type {id,label}, " +
+				"markup_percent, is_active and last_set_at (date of the latest price record — tells a price type in use from an abandoned one). " +
+				"Pass the returned id to price_list.price_type_ids or specification_cost.price_type_id. " +
+				"Requires the mcp:report:prices permission; purchase and cost price types are returned only to users with mcp:report:cost, " +
+				"and a price type nobody has classified yet is not returned at all.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{
+						"type":        "string",
+						"description": "Search by name or code. Empty string lists all price types; a UUID looks up that one type.",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Maximum number of results (default: 50, max 100).",
+					},
+					"include_inactive": map[string]any{
+						"type":        "boolean",
+						"description": "Also return price types marked for deletion (default: false). price_list accepts them either way — they hold historical prices.",
+					},
+				},
+			},
+		},
+		{
+			Name: ToolPriceList,
+			Description: "Get product prices from the «ЦеныТоваров» register as of a date (latest record per product and price type) " +
+				"for 1-10 price types from resolve_price_type. Filters: product_ids (leaf or group UUIDs, applied via IN HIERARCHY), product_status, markets. " +
+				"Rows: product {id,label,code}, product_group, price_type, price, currency, vat_included, unit, unit_factor " +
+				"(to the base unit used by sales_report and stock_balance), set_at, is_calculated. " +
+				"only_with_price=false also returns products with no price (price=null) — use it to find gaps in a price list. " +
+				"layout=wide gives one row per product with a prices object keyed by price type id. " +
+				"currency=base adds price_base converted at the rate on the date. Prices are never recalculated for VAT — check vat_included. " +
+				"Response: date, applied_filters, total_rows, has_more, rows. top is capped at 5000; use offset while has_more is true. " +
+				"A price type id that does not exist fails with invalid_price_type, one closed to this key with permission_denied — never an empty result. " +
+				"Requires mcp:report:prices; purchase and cost price types require mcp:report:cost.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"price_type_ids": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "1 to 10 price type UUIDs from resolve_price_type.",
+					},
+					"date": map[string]any{
+						"type":        "string",
+						"format":      "date",
+						"description": "Prices as of this date (YYYY-MM-DD, end of day). Defaults to now.",
+					},
+					"filters": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"product_ids": map[string]any{
+								"type":        "array",
+								"items":       map[string]any{"type": "string"},
+								"description": "Product or product-group UUIDs (from resolve_product; with mcp:report:cost also from resolve_material). Groups are expanded via IN HIERARCHY and never appear as rows.",
+							},
+							"product_status": map[string]any{
+								"type":        "array",
+								"items":       map[string]any{"type": "string", "enum": []string{"new", "active", "phasing_out", "excluded"}},
+								"description": "Product lifecycle status, as in sales_report.",
+							},
+							"markets": map[string]any{
+								"type":        "array",
+								"items":       map[string]any{"type": "string", "enum": []string{"UA", "EU", "OTHER"}},
+								"description": "Markets the product may be sold in (as in product_details.markets).",
+							},
+						},
+					},
+					"only_with_price": map[string]any{
+						"type":        "boolean",
+						"description": "Default true. false also returns products with no price for a type (price=null, set_at=null).",
+					},
+					"layout": map[string]any{
+						"type":        "string",
+						"enum":        []string{"long", "wide"},
+						"description": "long (default): one row per product × price type. wide: one row per product, prices nested under prices[<price type id>].",
+					},
+					"currency": map[string]any{
+						"type":        "string",
+						"enum":        []string{"native", "base"},
+						"description": "native (default): price in the currency of the price type. base: also price_base and rate in the base currency as of date.",
+					},
+					"sort": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"field": map[string]any{"type": "string", "enum": []string{"product", "code", "product_group", "price_type", "price", "set_at"}},
+								"dir":   map[string]any{"type": "string", "enum": []string{"asc", "desc"}},
+							},
+						},
+						"description": "Sort order (default: product name ascending).",
+					},
+					"top": map[string]any{
+						"type":        "integer",
+						"description": "Rows per page (default 1000, max 5000).",
+					},
+					"offset": map[string]any{
+						"type":        "integer",
+						"description": "Rows to skip (default 0). Continue with offset += top while has_more is true.",
+					},
+				},
+				"required": []string{"price_type_ids"},
 			},
 		},
 		{
@@ -1653,7 +1774,7 @@ func GetTools() []Tool {
 						"type":        "boolean",
 						"description": "Add price/amount columns valued at price_type_id (default «ЦенаЗакупки»).",
 					},
-					"price_type_id":       map[string]any{"type": "string", "description": "Price type UUID for with_cost. Defaults to «ЦенаЗакупки»."},
+					"price_type_id":       map[string]any{"type": "string", "description": "Price type UUID for with_cost (from resolve_price_type). Defaults to «ЦенаЗакупки»."},
 					"matrix_id":           map[string]any{"type": "string", "description": "Narrow the TOP level to one matrix variant."},
 					"composition_type_id": map[string]any{"type": "string", "description": "Narrow the TOP level to one composition type."},
 					"production_group_id": map[string]any{"type": "string", "description": "Narrow the TOP level to one production group."},

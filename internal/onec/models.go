@@ -715,6 +715,10 @@ const (
 	ReportProductionOutput       = "production_output"
 	ReportProductionConsumption  = "production_consumption"
 	ReportProductionDocument     = "production_document"
+
+	// Прайсы: типы цен (resolve_price_type) и цены номенклатуры (price_list).
+	ReportPriceTypes = "price_types"
+	ReportPriceList  = "price_list"
 )
 
 // SpecificationRequest — общее тело запросов по спецификациям (шесть инструментов делят один
