@@ -125,7 +125,7 @@ in `handleToolsCall`. They come in families, each closed by one scope:
 - stock (`stock_balance`, `availability_report`, `goods_in_transit`, `stock_reserves`) — `mcp:report:stock`
 - money (`resolve_cash`, `resolve_cost_article`, `resolve_operation`, `cash_*`, `receivables_balance`, `payables_balance`, `purchases_report`) — `mcp:report:money`
 - production (`resolve_material`, `product_specification`, `specification_*`, `production_*`) — `mcp:report:cost`
-- prices (`resolve_price_type`, `price_list`) — `mcp:report:prices`; purchase and cost price types additionally need `mcp:report:cost`, decided by 1C from the price type category
+- prices (`resolve_price_type`, `price_list`, `price_history`) — `mcp:report:prices`; purchase and cost price types additionally need `mcp:report:cost`, decided by 1C from the price type category
 - admin: event log (`event_log`, `object_history`, `find_document`) — `mcp:admin:eventlog`
 - admin: data (`document_card`, `register_records`, `catalog_item`, `jobs_status`) — `mcp:admin:data`
 - admin: query (`query`, arbitrary read-only 1C query, 120 s timeout, `mcp.query.audit` log line with the full text) — `mcp:admin:query`, not part of `mcp:admin:data`

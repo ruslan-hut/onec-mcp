@@ -36,6 +36,7 @@ behind the endpoint; 1C re-checks it from the `X-MCP-Scopes` header.
 | `POST /mcp/reports/<production>` | Nine production reports — see the table below | `mcp:report:cost` |
 | `POST /mcp/reports/price_types` | Price types (resolve_price_type) | `mcp:report:prices` |
 | `POST /mcp/reports/price_list` | Product prices as of a date for 1-10 price types | `mcp:report:prices` |
+| `POST /mcp/reports/price_history` | Every price record in a period, with prev_price / change | `mcp:report:prices` |
 | `POST /mcp/admin/eventlog` | Read the event log (журнал регистрации) | `mcp:admin:eventlog` |
 | `POST /mcp/admin/find_document` | Resolve a document to its UUID | `mcp:admin:eventlog` |
 | `POST /mcp/admin/document_card` | One document: header, tabular sections, movements, related documents | `mcp:admin:data` |

@@ -328,6 +328,8 @@ func (h *Handler) handleToolsCall(r *http.Request, req Request) *Response {
 		result, err = h.callPriceReport(r, onec.ReportPriceTypes, params.Arguments)
 	case ToolPriceList:
 		result, err = h.callPriceReport(r, onec.ReportPriceList, params.Arguments)
+	case ToolPriceHistory:
+		result, err = h.callPriceReport(r, onec.ReportPriceHistory, params.Arguments)
 	default:
 		h.auditToolCall(auth, params.Name, false, "unknown_tool", started)
 		return InvalidParams(req.ID, "unknown tool: "+params.Name)

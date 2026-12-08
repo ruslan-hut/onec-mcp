@@ -47,6 +47,7 @@ const (
 	// Прайсы: типы цен и цены номенклатуры.
 	ToolResolvePriceType = "resolve_price_type"
 	ToolPriceList        = "price_list"
+	ToolPriceHistory     = "price_history"
 )
 
 // AllToolScopes — все права, которыми закрыты инструменты, в порядке первого появления
@@ -252,13 +253,14 @@ var ToolScopes = map[string]string{
 	// Прайсы — своё право: оптовые и розничные цены нужны тем, кому себестоимость не положена.
 	ToolResolvePriceType: ScopeReportPrices,
 	ToolPriceList:        ScopeReportPrices,
+	ToolPriceHistory:     ScopeReportPrices,
 }
 
 func GetTools() []Tool {
 	return []Tool{
 		{
 			Name:        ToolResolveCustomer,
-			Description: "Search customers by name, phone, or other identifying information. Returns a list of matching candidates for disambiguation. Set include_groups=true to also search the customer catalog GROUPS (folders) — UUIDs of groups can be passed to sales_report.filters.customer_ids and will be applied via IN HIERARCHY (matches all customers within the group).",
+			Description: "Search customers by name, phone, or other identifying information. Returns a list of matching candidates for disambiguation. Set include_groups=true to also search the customer catalog GROUPS (folders) — UUIDs of groups can be passed to sales_report.filters.customer_ids and will be applied via IN HIERARCHY (matches all customers within the group). Each candidate carries price_type {id,label} — the customer's default price type (null if none); pass its id to price_list.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -535,7 +537,7 @@ func GetTools() []Tool {
 		},
 		{
 			Name:        ToolCustomerSummary,
-			Description: "Get a summary card for a single customer over a period: total amount, qty, number of receipts, average check, last purchase date, and top-N most bought products. For users with the mcp:report:cost permission, totals also include cost (purchase cost), profit (amount - cost) and margin (profit / amount, percent). Replaces 3-4 sequential sales_report calls with one. Use when the user asks about a specific customer (e.g. 'how much did X buy', 'tell me about customer Y').",
+			Description: "Get a summary card for a single customer over a period: total amount, qty, number of receipts, average check, last purchase date, and top-N most bought products, plus price_type {id,label} — the customer's default price type (null if none). For users with the mcp:report:cost permission, totals also include cost (purchase cost), profit (amount - cost) and margin (profit / amount, percent). Replaces 3-4 sequential sales_report calls with one. Use when the user asks about a specific customer (e.g. 'how much did X buy', 'tell me about customer Y').",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1650,7 +1652,7 @@ func GetTools() []Tool {
 				"Each candidate carries id, label, code, currency {code} (ISO 4217), vat_included, category " +
 				"(purchase|cost|wholesale|retail|rrp|other), calculation (manual|calculated), base_price_type {id,label}, " +
 				"markup_percent, is_active and last_set_at (date of the latest price record — tells a price type in use from an abandoned one). " +
-				"Pass the returned id to price_list.price_type_ids or specification_cost.price_type_id. " +
+				"Pass the returned id to price_list.price_type_ids, price_history.price_type_ids or specification_cost.price_type_id. " +
 				"Requires the mcp:report:prices permission; purchase and cost price types are returned only to users with mcp:report:cost, " +
 				"and a price type nobody has classified yet is not returned at all.",
 			InputSchema: map[string]any{
@@ -1751,6 +1753,64 @@ func GetTools() []Tool {
 					},
 				},
 				"required": []string{"price_type_ids"},
+			},
+		},
+		{
+			Name: ToolPriceHistory,
+			Description: "Get every price change in a period from the «ЦеныТоваров» register: one row per register record with product, price_type, date, price, currency, " +
+				"prev_price, change_abs, change_pct and the price-setting document {id,label}. Requires period and 1-10 price_type_ids; " +
+				"product_ids (leaf or group UUIDs, IN HIERARCHY) narrows the scope. " +
+				"include_opening=true (default) adds the price in force at period.from (is_opening=true) for each product and price type that changed within the period; " +
+				"prev_price of the first change is that opening price, null when there was none. " +
+				"Use it for questions like 'which prices changed since a date and by how much'. Purchase prices are recorded per firm, so several rows on one date are normal. " +
+				"Response: period, applied_filters, total_rows, has_more, rows. top is capped at 5000. " +
+				"Requires mcp:report:prices; purchase and cost price types require mcp:report:cost.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"period": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"from": map[string]any{"type": "string", "format": "date"},
+							"to":   map[string]any{"type": "string", "format": "date"},
+						},
+						"required":    []string{"from", "to"},
+						"description": "Inclusive date range (YYYY-MM-DD).",
+					},
+					"price_type_ids": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "1 to 10 price type UUIDs from resolve_price_type.",
+					},
+					"filters": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"product_ids": map[string]any{
+								"type":        "array",
+								"items":       map[string]any{"type": "string"},
+								"description": "Product or product-group UUIDs (IN HIERARCHY).",
+							},
+						},
+					},
+					"include_opening": map[string]any{
+						"type":        "boolean",
+						"description": "Default true: add the price in force at period.from for every product × price type that changed in the period.",
+					},
+					"sort": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"field": map[string]any{"type": "string", "enum": []string{"date", "product", "price_type", "price", "change_abs", "change_pct"}},
+								"dir":   map[string]any{"type": "string", "enum": []string{"asc", "desc"}},
+							},
+						},
+						"description": "Sort order (default: date ascending).",
+					},
+					"top":    map[string]any{"type": "integer", "description": "Rows per page (default 1000, max 5000)."},
+					"offset": map[string]any{"type": "integer", "description": "Rows to skip (default 0)."},
+				},
+				"required": []string{"period", "price_type_ids"},
 			},
 		},
 		{

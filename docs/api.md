@@ -1073,7 +1073,7 @@ Both amount measures are stored pre-converted by 1C, no rate handling is needed.
 
 ## Price Tools (price types & price lists)
 
-Two tools gated by **`mcp:report:prices`**. Every price type carries a category
+Three tools (`resolve_price_type`, `price_list`, `price_history`) gated by **`mcp:report:prices`**. Every price type carries a category
 (`purchase | cost | wholesale | retail | rrp | other`) kept in 1C; `purchase` and `cost` types
 are visible only together with `mcp:report:cost`, and a type nobody has classified is closed to
 everyone. The gate does not know categories — 1C filters `resolve_price_type` and refuses
@@ -1092,6 +1092,16 @@ category, calculation, base_price_type, markup_percent, is_active, last_set_at}]
 `sort[{field, dir}]`, `top` (default 1000, max 5000), `offset`. Returns `date`,
 `applied_filters`, `total_rows`, `has_more`, `rows`. Unknown price type ids fail with
 `invalid_price_type` (400).
+
+### `price_history`
+
+`period{from,to}` and `price_type_ids` (1-10) required; `filters{product_ids}`, `include_opening`
+(default true), `sort` (default date asc), `top` (max 5000), `offset`. One row per register record:
+`product, price_type, date, price, currency, prev_price, change_abs, change_pct, is_opening,
+document`. Opening rows are added only for product × type pairs that changed in the period.
+
+`resolve_customer` candidates and the `customer_summary` card carry `price_type {id,label}` —
+the customer's default price type (`Контрагенты.ТипЦеныПриРеализации`), `null` when not set.
 
 ## Production Tools (bills of materials & manufacturing)
 

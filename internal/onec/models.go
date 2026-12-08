@@ -83,6 +83,14 @@ type CustomerCandidate struct {
 	Phone    string `json:"phone,omitempty"`
 	City     string `json:"city,omitempty"`
 	Archived bool   `json:"archived"`
+	// PriceType — тип цен клиента по умолчанию (Контрагенты.ТипЦеныПриРеализации), null если не задан.
+	PriceType *RefLabel `json:"price_type"`
+}
+
+// RefLabel — ссылка 1С в ответе: {id, label}.
+type RefLabel struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
 }
 
 type ResolveCustomerResponse struct {
@@ -717,8 +725,9 @@ const (
 	ReportProductionDocument     = "production_document"
 
 	// Прайсы: типы цен (resolve_price_type) и цены номенклатуры (price_list).
-	ReportPriceTypes = "price_types"
-	ReportPriceList  = "price_list"
+	ReportPriceTypes   = "price_types"
+	ReportPriceList    = "price_list"
+	ReportPriceHistory = "price_history"
 )
 
 // SpecificationRequest — общее тело запросов по спецификациям (шесть инструментов делят один
