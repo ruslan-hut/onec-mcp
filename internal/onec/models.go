@@ -237,6 +237,9 @@ type SalesFilters struct {
 	// набор доступных фирм дополнительно ограничен правами учётной записи на стороне 1С:
 	// пустой фильтр = все разрешённые ключу фирмы, а не все фирмы базы.
 	FirmIDs []string `json:"firm_ids,omitempty"`
+	// PriceTypeIDs — тип цен документа продажи (resolve_price_type). Закрытый ключу тип 1С
+	// отклоняет с permission_denied.
+	PriceTypeIDs []string `json:"price_type_ids,omitempty"`
 }
 
 func (f *SalesFilters) UnmarshalJSON(data []byte) error {

@@ -149,6 +149,11 @@ var CostMeasures = map[string][]string{
 	ToolGoodsInTransit: {"amount", "amount_in_currency"},
 }
 
+// PriceMeasures — меры, закрытые правом ScopeReportPrices: list_amount / qty — это цена прайса.
+var PriceMeasures = map[string][]string{
+	ToolSalesReport: {"list_amount", "discount_amount", "discount_pct"},
+}
+
 // facetNotes — что сказать модели о грани, добавленной профилем базы (extra). Профиль
 // передаёт только имена: смысл грани гейт знает, а 1С в health его не описывает.
 type facetNotes struct {
@@ -400,7 +405,7 @@ func GetTools() []Tool {
 		},
 		{
 			Name:        ToolSalesReport,
-			Description: "Get sales report from the «РеализацияТоваров» register for a specified period. By default groups by warehouse and customer and returns amount and qty. Filters: customer_ids (accepts both leaf customer UUIDs and customer-group UUIDs — applied via IN HIERARCHY), product_ids (leaf or product-group UUIDs, also IN HIERARCHY — use it to report on one SKU), warehouse_ids, firm_ids (from resolve_firm), sales_channel_ids (accepts both leaf channel UUIDs and parent-node UUIDs like 'B2B'/'B2C' — applied via IN HIERARCHY, captures all descendants), customer_cohort ('new' | 'returning'). Dimensions (group_by): warehouse, customer, product, seller, sales_channel, firm, day, week, month, cohort, product_group, customer_group (cohort = 'new'/'returning'; day/week/month return ISO date strings 'YYYY-MM-DD'; product_group / customer_group aggregate by parent group of the hierarchical catalog — товарная группа / группа контрагентов). Measures: amount, qty, receipts (number of sales documents), avg_check (amount / receipts), customers (COUNT DISTINCT customer), and — for users with the mcp:report:cost permission — cost (purchase cost), profit (amount - cost), margin (profit / amount, percent). customer_cohort='new'|'returning' restricts the sample (new = customer ДатаСоздания within the calendar month preceding the period start). To compare new vs returning side-by-side use group_by=['cohort'] instead of the cohort filter. Reference cells in rows come back as {id,label} objects (no extra resolve call needed). Response also includes period {from,to} and applied_filters (customers, products, warehouses, sales_channels, customer_cohort, new_since) — check it to confirm a filter was actually applied. Use group_by to pick dimensions, measures to pick metrics, top to limit rows, and sort to order results. sort.field must be one of the selected group_by dimensions or measures (otherwise the entry is ignored).",
+			Description: "Get sales report from the «РеализацияТоваров» register for a specified period. By default groups by warehouse and customer and returns amount and qty. Filters: customer_ids (accepts both leaf customer UUIDs and customer-group UUIDs — applied via IN HIERARCHY), product_ids (leaf or product-group UUIDs, also IN HIERARCHY — use it to report on one SKU), warehouse_ids, firm_ids (from resolve_firm), sales_channel_ids (accepts both leaf channel UUIDs and parent-node UUIDs like 'B2B'/'B2C' — applied via IN HIERARCHY, captures all descendants), customer_cohort ('new' | 'returning'), price_type_ids (price type of the sales document, from resolve_price_type). Dimensions (group_by): warehouse, customer, product, seller, sales_channel, firm, price_type (price type of the sales document), day, week, month, cohort, product_group, customer_group (cohort = 'new'/'returning'; day/week/month return ISO date strings 'YYYY-MM-DD'; product_group / customer_group aggregate by parent group of the hierarchical catalog — товарная группа / группа контрагентов). Measures: amount, qty, receipts (number of sales documents), avg_check (amount / receipts), customers (COUNT DISTINCT customer), and — for users with the mcp:report:cost permission — cost (purchase cost), profit (amount - cost), margin (profit / amount, percent). customer_cohort='new'|'returning' restricts the sample (new = customer ДатаСоздания within the calendar month preceding the period start). To compare new vs returning side-by-side use group_by=['cohort'] instead of the cohort filter. Reference cells in rows come back as {id,label} objects (no extra resolve call needed). Response also includes period {from,to} and applied_filters (customers, products, warehouses, sales_channels, customer_cohort, new_since) — check it to confirm a filter was actually applied. Use group_by to pick dimensions, measures to pick metrics, top to limit rows, and sort to order results. sort.field must be one of the selected group_by dimensions or measures (otherwise the entry is ignored).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -426,6 +431,11 @@ func GetTools() []Tool {
 						"description":          "Optional filters",
 						"additionalProperties": false,
 						"properties": map[string]any{
+							"price_type_ids": map[string]any{
+								"type":        "array",
+								"items":       map[string]any{"type": "string"},
+								"description": "Price type UUIDs from resolve_price_type: keep only sales documents with one of these price types. A price type closed to this key fails with permission_denied.",
+							},
 							"firm_ids": map[string]any{
 								"type":        "array",
 								"items":       map[string]any{"type": "string"},
@@ -465,13 +475,15 @@ func GetTools() []Tool {
 					},
 					"group_by": map[string]any{
 						"type":        "array",
-						"items":       map[string]any{"type": "string", "enum": []string{"warehouse", "customer", "product", "seller", "sales_channel", "day", "week", "month", "cohort", "product_group", "customer_group", "firm"}},
+						"items":       map[string]any{"type": "string", "enum": []string{"warehouse", "customer", "product", "seller", "sales_channel", "day", "week", "month", "cohort", "product_group", "customer_group", "firm", "price_type"}},
 						"description": "Group results by dimensions. day/week/month bucket by document date. cohort splits rows into 'new' vs 'returning' customers. product_group / customer_group aggregate by parent group of the hierarchical catalog. Do not combine a leaf dim with its group (customer+customer_group, product+product_group) — the group column would be fully determined by the leaf and adds no information; the server silently drops the redundant *_group in that case.",
 					},
 					"measures": map[string]any{
-						"type":        "array",
-						"items":       map[string]any{"type": "string", "enum": []string{"amount", "qty", "receipts", "avg_check", "customers", "cost", "profit", "margin"}},
-						"description": "Measures to include (default: amount, qty). receipts = COUNT(DISTINCT document), avg_check = amount / receipts, customers = COUNT(DISTINCT customer). cost = purchase cost (закупочная стоимость), profit = amount - cost, margin = profit / amount as a percentage. cost/profit/margin require the mcp:report:cost permission — they are only offered to authorized users (omitted from this enum otherwise); for correct margin/profit totals request them together with amount and cost.",
+						"type":  "array",
+						"items": map[string]any{"type": "string", "enum": []string{"amount", "qty", "receipts", "avg_check", "customers", "cost", "profit", "margin", "list_amount", "discount_amount", "discount_pct"}},
+						"description": "Measures to include (default: amount, qty). receipts = COUNT(DISTINCT document), avg_check = amount / receipts, customers = COUNT(DISTINCT customer). cost = purchase cost (закупочная стоимость), profit = amount - cost, margin = profit / amount as a percentage. cost/profit/margin require the mcp:report:cost permission — they are only offered to authorized users (omitted from this enum otherwise); for correct margin/profit totals request them together with amount and cost. " +
+							"list_amount = qty × the price of the sales document's price type on the document date, converted to the base currency at that date's rate; discount_amount = list_amount − amount; discount_pct = discount_amount / list_amount × 100. " +
+							"Lines with no list price (no price type on the document, no price for the product, or a price type closed to this key) are left out of all three — the discount is measured against the amount of priced lines only. They require the mcp:report:prices permission.",
 					},
 					"top": map[string]any{
 						"type":        "integer",

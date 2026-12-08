@@ -145,6 +145,9 @@ func (h *Handler) handleToolsList(r *http.Request, req Request) *Response {
 		if !auth.HasScope(ScopeReportCost) {
 			stripCostMeasures(tools)
 		}
+		if !auth.HasScope(ScopeReportPrices) {
+			stripPriceMeasures(tools)
+		}
 	}
 
 	// Профиль базы правится последним: скоупы решают, что пользователю ВООБЩЕ положено,
@@ -216,6 +219,22 @@ func (h *Handler) handleToolsCall(r *http.Request, req Request) *Response {
 			return NewResponse(req.ID, &CallToolResult{
 				Content: []ContentBlock{TextContent(
 					fmt.Sprintf("permission denied: measures %v require scope %q", blocked, ScopeReportCost),
+				)},
+				IsError: true,
+			})
+		}
+	}
+
+	// Меры «за прайсом» (list_amount и скидка от него) выдают цены прайса — то же право,
+	// что у price_list. Финальная проверка — флаг _allow_prices в 1С.
+	if auth != nil && !auth.HasScope(ScopeReportPrices) {
+		if blocked := priceMeasuresIn(params.Name, params.Arguments); len(blocked) > 0 {
+			h.logger.Warn("oauth.scope.denied",
+				"tool", params.Name, "required", ScopeReportPrices, "sub", auth.Sub, "measures", blocked)
+			h.auditToolCall(auth, params.Name, false, "scope_denied", started)
+			return NewResponse(req.ID, &CallToolResult{
+				Content: []ContentBlock{TextContent(
+					fmt.Sprintf("permission denied: measures %v require scope %q", blocked, ScopeReportPrices),
 				)},
 				IsError: true,
 			})
@@ -1494,7 +1513,16 @@ func filterProperties(tool string, caps *onec.Capabilities) map[string]any {
 // инструмента. Инструмент — обязательный аргумент: одно и то же имя меры чувствительно в
 // одном отчёте и открыто в другом (см. CostMeasures).
 func costMeasuresIn(tool string, args any) []string {
-	blocked := blockedMeasures(tool)
+	return measuresIn(tool, args, CostMeasures)
+}
+
+// priceMeasuresIn — то же для мер, закрытых правом ScopeReportPrices (см. PriceMeasures).
+func priceMeasuresIn(tool string, args any) []string {
+	return measuresIn(tool, args, PriceMeasures)
+}
+
+func measuresIn(tool string, args any, set map[string][]string) []string {
+	blocked := blockedMeasures(set, tool)
 	if len(blocked) == 0 {
 		return nil
 	}
@@ -1520,8 +1548,8 @@ func costMeasuresIn(tool string, args any) []string {
 	return found
 }
 
-func blockedMeasures(tool string) map[string]bool {
-	names, ok := CostMeasures[tool]
+func blockedMeasures(set map[string][]string, tool string) map[string]bool {
+	names, ok := set[tool]
 	if !ok {
 		return nil
 	}
@@ -1539,8 +1567,17 @@ func blockedMeasures(tool string) map[string]bool {
 // этого права. Мутирует вложенные map'ы схемы; это безопасно, т.к. GetTools() конструирует
 // свежие map'ы на каждый запрос.
 func stripCostMeasures(tools []Tool) {
+	stripMeasures(tools, CostMeasures)
+}
+
+// stripPriceMeasures — то же для пользователей без ScopeReportPrices (см. PriceMeasures).
+func stripPriceMeasures(tools []Tool) {
+	stripMeasures(tools, PriceMeasures)
+}
+
+func stripMeasures(tools []Tool, set map[string][]string) {
 	for _, t := range tools {
-		blocked := blockedMeasures(t.Name)
+		blocked := blockedMeasures(set, t.Name)
 		if len(blocked) == 0 {
 			continue
 		}

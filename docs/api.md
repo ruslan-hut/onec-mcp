@@ -1100,6 +1100,15 @@ category, calculation, base_price_type, markup_percent, is_active, last_set_at}]
 `product, price_type, date, price, currency, prev_price, change_abs, change_pct, is_opening,
 document`. Opening rows are added only for product × type pairs that changed in the period.
 
+### `sales_report` — list-price measures
+
+`group_by` accepts `price_type` (price type of the sales document), `filters.price_type_ids` keeps
+only documents with those types. Measures `list_amount` (qty × price of the document's price type
+on the document date, in base currency), `discount_amount` (`list_amount − amount`) and
+`discount_pct` need **`mcp:report:prices`** — the gate strips them from the schema and refuses the
+call without it, 1C drops them on the `_allow_prices` flag. Lines without a list price are left
+out of all three measures.
+
 `resolve_customer` candidates and the `customer_summary` card carry `price_type {id,label}` —
 the customer's default price type (`Контрагенты.ТипЦеныПриРеализации`), `null` when not set.
 

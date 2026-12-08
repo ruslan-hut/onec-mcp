@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -775,5 +776,33 @@ func TestExtraFilterRejectedWithoutProfile(t *testing.T) {
 
 	if !res.IsError || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "sale_document_ids") {
 		t.Errorf("expected a rejection naming sale_document_ids, got %+v", res)
+	}
+}
+
+// Меры «за прайсом» закрыты своим правом: и на вызове, и в схеме tools/list.
+func TestPriceMeasuresGated(t *testing.T) {
+	args := map[string]any{"measures": []any{"amount", "list_amount", "discount_pct"}}
+	if got := priceMeasuresIn(ToolSalesReport, args); len(got) != 2 {
+		t.Fatalf("priceMeasuresIn = %v, want list_amount and discount_pct", got)
+	}
+	if got := priceMeasuresIn(ToolStockBalance, args); len(got) != 0 {
+		t.Fatalf("stock_balance has no price measures, got %v", got)
+	}
+
+	tools := GetTools()
+	stripPriceMeasures(tools)
+	for _, tool := range tools {
+		if tool.Name != ToolSalesReport {
+			continue
+		}
+		enum := tool.InputSchema.(map[string]any)["properties"].(map[string]any)["measures"].(map[string]any)["items"].(map[string]any)["enum"].([]string)
+		for _, e := range enum {
+			if e == "list_amount" || e == "discount_amount" || e == "discount_pct" {
+				t.Errorf("price measure %q left in enum", e)
+			}
+		}
+		if !slices.Contains(enum, "amount") {
+			t.Errorf("amount removed from enum: %v", enum)
+		}
 	}
 }
