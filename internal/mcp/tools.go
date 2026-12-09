@@ -1774,7 +1774,7 @@ func GetTools() []Tool {
 				"product_ids (leaf or group UUIDs, IN HIERARCHY) narrows the scope. " +
 				"include_opening=true (default) adds the price in force at period.from (is_opening=true) for each product and price type that changed within the period; " +
 				"prev_price of the first change is that opening price, null when there was none. " +
-				"A price of 0.01 or less is a placeholder, not a real price (is_placeholder, prev_is_placeholder): when either side is one, change_abs and change_pct are null. " +
+				"A price of exactly 0, 0.01 or 0.1 is a placeholder, not a real price (is_placeholder, prev_is_placeholder): when either side is one, change_abs and change_pct are null. " +
 				"Sorting by change_abs or change_pct puts rows without a change (no prev_price, a placeholder, is_opening) last in either direction. " +
 				"Use it for questions like 'which prices changed since a date and by how much'. Purchase prices are recorded per firm, so several rows on one date are normal. " +
 				"Response: period, applied_filters, total_rows, has_more, rows. top is capped at 5000. " +
