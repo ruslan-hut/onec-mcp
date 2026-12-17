@@ -685,7 +685,7 @@ Responses:
 
 - `resolve_customer` — `{"candidates":[{"id","label","phone","city","archived"}]}`;
 - `resolve_warehouse` — `{"candidates":[{"id","label","code","archived","for_production"}]}`;
-  production warehouses are returned only with `mcp:report:cost`;
+  production warehouses are returned only to keys with production access (see Production Tools);
 - `resolve_product` — `{"candidates":[{"id","label","code","unit","archived","is_group", …}]}`
   plus lifecycle fields: `status` `{code,label}` (`new`/`active`/`phasing_out`/`excluded`),
   `status_changed_at` (date), `markets` (subset of `UA`/`EU`/`OTHER`), `eu_certification`
@@ -770,7 +770,7 @@ Stock balance from the «ОстаткиТоваров» register as of a date. T
 |----------|------|----------|-------------|
 | `date` | string | No | Balance date (YYYY-MM-DD). Defaults to current moment. |
 | `filters.product_ids` | array | No | Product UUIDs (from `resolve_product`; with `mcp:report:cost` also `resolve_material`); leaf or group — IN HIERARCHY. |
-| `filters.warehouse_ids` | array | No | Warehouse UUIDs. A production warehouse is accepted only with `mcp:report:cost`; without it the id is silently ignored. |
+| `filters.warehouse_ids` | array | No | Warehouse UUIDs. A production warehouse is accepted only with production access; if none of the ids resolves the call fails with 400. |
 | `filters.firm_ids` | array | No | Firm (legal entity) UUIDs from `resolve_firm`. Omit = all firms the key may see. |
 | `filters.product_status` | array | No | Lifecycle status: `new`, `active`, `phasing_out`, `excluded` — e.g. `["excluded"]` for frozen stock on withdrawn SKUs. |
 | `group_by` | array | No | `warehouse`, `product`, `product_group`, `firm` (default: `warehouse`, `product`). `product` with `product_group` drops the redundant `product_group`. |
@@ -778,7 +778,7 @@ Stock balance from the «ОстаткиТоваров» register as of a date. T
 | `top` | integer | No | Limit rows (max `limits.max_rows`). |
 | `sort` | array | No | `[{field, dir}]`. |
 
-Without `mcp:report:cost` the report covers goods for sale on trading warehouses only; with it,
+Without production access the report covers goods for sale on trading warehouses only; with it,
 also materials on production warehouses.
 
 ### `availability_report`
@@ -790,8 +790,8 @@ from a supply problem. A day counts as out of stock when the end-of-day balance 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
 | `period.from` / `period.to` | string | Yes | Period bounds (YYYY-MM-DD). |
-| `filters.product_ids` | array | No | Product UUIDs (with `mcp:report:cost` also from `resolve_material`); leaf or group — IN HIERARCHY. |
-| `filters.warehouse_ids` | array | No | Warehouse UUIDs; production warehouses only with `mcp:report:cost`. |
+| `filters.product_ids` | array | No | Product UUIDs (with production access also from `resolve_material`); leaf or group — IN HIERARCHY. |
+| `filters.warehouse_ids` | array | No | Warehouse UUIDs; production warehouses only with production access. |
 | `filters.firm_ids` | array | No | Firm (legal entity) UUIDs from `resolve_firm`. Omit = all firms the key may see. |
 | `group_by` | array | No | `product`, `product_group`, `warehouse`, `week`, `firm` (default: `product`, `warehouse`). |
 | `measures` | array | No | `oos_days`, `days` (calendar days in the period), `availability_pct` (0..1 = in-stock days / days), `avg_qty` (average daily balance). Default: all. |
@@ -1120,11 +1120,16 @@ cost-valued measures of other tools: `cost` / `profit` / `margin` of `sales_repo
 recipe and the production reports expose the cost of raw material in every item, so they carry
 the same sensitivity as purchase prices; no separate scope was introduced.
 
-The same scope also opens the production side of the shared tools: `resolve_warehouse` starts
-returning production warehouses (`for_production: true`), and `stock_balance` /
-`availability_report` start covering materials stocked on them. Without it the production
-contour does not exist as far as the API is concerned — 1C filters it out by the
-`ДляПроизводства` flag, and a production UUID passed in `filters` is silently dropped.
+The production side of the shared tools is opened by **production access**, not by a scope: 1C
+grants it to a key whose employee (`MCP_Accounts.Сотрудник` → `Пользователи` with login allowed →
+infobase user) has the role `ПолныеПрава`, `ПользовательПроизводство` or `ДополнительноПроизводство`.
+With it `resolve_customer` returns raw-material suppliers, `resolve_warehouse` returns production
+warehouses (`for_production: true`), `resolve_product` returns materials, and the reports
+(`stock_balance`, `availability_report`, `sales_report`, `purchases_report`, `payables_balance`,
+`cash_flow`, …) stop filtering the contour out. Without it the production contour does not exist
+as far as the API is concerned — 1C filters it out by the `ДляПроизводства` flag. A filter
+(`*_ids`) none of whose ids resolves for the key — a production UUID without access, a typo, a
+deleted item — fails with 400 `<key>: no existing … resolved`; the report never runs unfiltered.
 
 A composition is identified by **four** keys: product + `matrix_id` (матрица) +
 `composition_type_id` (тип состава) + `production_group_id` (группировка производства). Omit the

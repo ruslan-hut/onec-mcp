@@ -174,7 +174,7 @@ capabilities profile (`tools.available` in `GET /mcp/health`).
 | Tool | Scope | Description |
 |------|-------|-------------|
 | `resolve_customer` | `mcp:resolve` | Search customers by name, phone, etc. (optional catalog groups) |
-| `resolve_warehouse` | `mcp:resolve` | Search warehouses by name or code (production warehouses only with `mcp:report:cost`) |
+| `resolve_warehouse` | `mcp:resolve` | Search warehouses by name or code (production warehouses only with production access, see below) |
 | `resolve_product` | `mcp:resolve` | Search products by name or артикул (optional catalog groups) |
 | `product_details` | `mcp:resolve` | Batch-fetch lifecycle/status attributes for products or product groups |
 | `resolve_sales_channel` | `mcp:resolve` | Search hierarchical sales channels |
@@ -234,14 +234,21 @@ Every scope a tool needs is always added to `supported_scopes` (global and
 per-database), so a tool cannot silently vanish because its scope was left out
 of the config; who actually receives a scope is still decided by the account in 1C.
 
-The `mcp:report:cost` scope works on three levels at once: it unlocks the
+The `mcp:report:cost` scope works on two levels: it unlocks the
 cost-bearing measures (`CostMeasures` in `internal/mcp/tools.go`) — `cost`,
 `profit`, `margin` in `sales_report`, `amount` in `stock_balance`, `amount` and
 `amount_in_currency` in `goods_in_transit` — which are stripped from the schemas
-without it, and adds cost/profit/margin to the `customer_summary` totals; it
-gates the production tools (`resolve_material`, `product_specification`,
-`specification_*`, `production_*`); and it widens what the shared tools return —
-`resolve_warehouse` starts listing production warehouses, `stock_balance` and
-`availability_report` start covering materials on them. Scopes are enforced
+without it, and adds cost/profit/margin to the `customer_summary` totals;
+and it gates the production tools (`resolve_material`, `product_specification`,
+`specification_*`, `production_*`).
+
+The production contour of the shared tools (items flagged `ДляПроизводства`:
+raw-material suppliers, production warehouses, materials) is not a scope: 1C opens
+it per account when the key's employee has a production role in the database
+(`ПолныеПрава`, `ПользовательПроизводство`, `ДополнительноПроизводство`), and
+hides it from everyone else — in resolvers and in reports alike. A report filter
+(`*_ids`) none of whose ids resolves for the key fails with 400 instead of running
+unfiltered. Since the resolver output depends on the account, the resolve cache of
+customers, products and warehouses is keyed by `sub`. Scopes are enforced
 again on the 1C side via the `X-MCP-Scopes` header (defense in depth). See the
 [OAuth Setup & Admin Guide](docs/oauth-setup.md) for issuing per-user keys.

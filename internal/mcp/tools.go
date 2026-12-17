@@ -265,7 +265,7 @@ func GetTools() []Tool {
 	return []Tool{
 		{
 			Name:        ToolResolveCustomer,
-			Description: "Search customers by name, phone, or other identifying information. Returns a list of matching candidates for disambiguation. Set include_groups=true to also search the customer catalog GROUPS (folders) — UUIDs of groups can be passed to sales_report.filters.customer_ids and will be applied via IN HIERARCHY (matches all customers within the group). Each candidate carries price_type {id,label} — the customer's default price type (null if none); pass its id to price_list.",
+			Description: "Search customers by name, phone, or other identifying information. Returns a list of matching candidates for disambiguation. Counterparties flagged as production-only (raw-material suppliers) are returned only to keys with production access (granted in 1C to keys whose employee has a production role); for other keys they do not exist, and their UUIDs in report filters are rejected with 400. Set include_groups=true to also search the customer catalog GROUPS (folders) — UUIDs of groups can be passed to sales_report.filters.customer_ids and will be applied via IN HIERARCHY (matches all customers within the group). Each candidate carries price_type {id,label} — the customer's default price type (null if none); pass its id to price_list.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -287,7 +287,7 @@ func GetTools() []Tool {
 		},
 		{
 			Name:        ToolResolveWarehouse,
-			Description: "Search warehouses by name or code. Returns a list of matching candidates for disambiguation. Each candidate carries for_production (bool): a production warehouse — where materials are written off and finished goods are received. Those are returned only to callers holding the mcp:report:cost permission; without it they do not exist as far as this tool is concerned. Their UUIDs are accepted by production_output / production_consumption / production_document and (with the same permission) by stock_balance and availability_report.",
+			Description: "Search warehouses by name or code. Returns a list of matching candidates for disambiguation. Each candidate carries for_production (bool): a production warehouse — where materials are written off and finished goods are received. Those are returned only to keys with production access (granted in 1C to keys whose employee has a production role); without it they do not exist as far as this tool is concerned. Their UUIDs are accepted by production_output / production_consumption / production_document and (with the same access) by stock_balance and availability_report.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -576,7 +576,7 @@ func GetTools() []Tool {
 		},
 		{
 			Name:        ToolStockBalance,
-			Description: "Get product stock balance from the «ОстаткиТоваров» register as of a given date. By default groups by both warehouse and product and returns the qty measure. Use group_by to pick dimensions (warehouse, product, product_group, firm), measures to pick metrics (qty, amount, and — where this database offers them — min_qty, rec_qty, reserved_qty, free_qty), top to limit rows, and sort to order (sort.field must be one of the selected group_by dimensions or measures). Use product_group to aggregate by parent group of the hierarchical product catalog (товарная группа), useful for answering questions about totals per group rather than per item. Do not combine product with product_group — the group column would be fully determined by the leaf; the server silently drops the redundant product_group in that case. amount is the stock valued at PURCHASE COST (себестоимость партий), so it requires the mcp:report:cost permission and is omitted from this enum otherwise. Coverage depends on permissions: by default the report shows goods for sale on trading warehouses only. With the mcp:report:cost permission it also covers the production side — raw materials and components (see resolve_material) on production warehouses (see resolve_warehouse.for_production).",
+			Description: "Get product stock balance from the «ОстаткиТоваров» register as of a given date. By default groups by both warehouse and product and returns the qty measure. Use group_by to pick dimensions (warehouse, product, product_group, firm), measures to pick metrics (qty, amount, and — where this database offers them — min_qty, rec_qty, reserved_qty, free_qty), top to limit rows, and sort to order (sort.field must be one of the selected group_by dimensions or measures). Use product_group to aggregate by parent group of the hierarchical product catalog (товарная группа), useful for answering questions about totals per group rather than per item. Do not combine product with product_group — the group column would be fully determined by the leaf; the server silently drops the redundant product_group in that case. amount is the stock valued at PURCHASE COST (себестоимость партий), so it requires the mcp:report:cost permission and is omitted from this enum otherwise. Coverage depends on permissions: by default the report shows goods for sale on trading warehouses only. With production access (granted in 1C to keys whose employee has a production role) it also covers the production side — raw materials and components (see resolve_material) on production warehouses (see resolve_warehouse.for_production).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -598,12 +598,12 @@ func GetTools() []Tool {
 							"product_ids": map[string]any{
 								"type":        "array",
 								"items":       map[string]any{"type": "string"},
-								"description": "Filter by product IDs (from resolve_product; with the mcp:report:cost permission also from resolve_material). Accepts both leaf product UUIDs and group UUIDs (resolve_product with include_groups=true) — applied as IN HIERARCHY, so passing a group matches all products within it.",
+								"description": "Filter by product IDs (from resolve_product; with production access also from resolve_material). Accepts both leaf product UUIDs and group UUIDs (resolve_product with include_groups=true) — applied as IN HIERARCHY, so passing a group matches all products within it.",
 							},
 							"warehouse_ids": map[string]any{
 								"type":        "array",
 								"items":       map[string]any{"type": "string"},
-								"description": "Filter by warehouse IDs (from resolve_warehouse). A production warehouse id is accepted only with the mcp:report:cost permission; without it such an id is silently ignored.",
+								"description": "Filter by warehouse IDs (from resolve_warehouse). A production warehouse id is accepted only with production access; if none of the ids resolves the call fails with 400.",
 							},
 							"product_status": map[string]any{
 								"type":        "array",
@@ -642,7 +642,7 @@ func GetTools() []Tool {
 		},
 		{
 			Name:        ToolAvailabilityReport,
-			Description: "Get product availability (out-of-stock days) over a period from the daily stock register. For each SKU/group × warehouse (and optionally per week) returns oos_days (days out of stock), days (calendar days in the period), availability_pct (fraction 0..1 = in-stock days / days) and avg_qty (average daily balance). Use this to tell a demand-driven sales drop from a supply problem — 'was there simply nothing to sell?'. A day counts as out of stock when the end-of-day balance is <= 0. Items that were never stocked are excluded. Caveat: a SKU that was out of stock for the ENTIRE period (it dropped to zero before the window) has no rows and won't appear — combine with resolve_product status to spot active items with zero availability. Like stock_balance, the report covers trading warehouses and goods for sale; the production side (materials on production warehouses) is included only with the mcp:report:cost permission.",
+			Description: "Get product availability (out-of-stock days) over a period from the daily stock register. For each SKU/group × warehouse (and optionally per week) returns oos_days (days out of stock), days (calendar days in the period), availability_pct (fraction 0..1 = in-stock days / days) and avg_qty (average daily balance). Use this to tell a demand-driven sales drop from a supply problem — 'was there simply nothing to sell?'. A day counts as out of stock when the end-of-day balance is <= 0. Items that were never stocked are excluded. Caveat: a SKU that was out of stock for the ENTIRE period (it dropped to zero before the window) has no rows and won't appear — combine with resolve_product status to spot active items with zero availability. Like stock_balance, the report covers trading warehouses and goods for sale; the production side (materials on production warehouses) is included only with production access.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -668,12 +668,12 @@ func GetTools() []Tool {
 							"product_ids": map[string]any{
 								"type":        "array",
 								"items":       map[string]any{"type": "string"},
-								"description": "Filter by product IDs (from resolve_product; with the mcp:report:cost permission also from resolve_material). Leaf or group UUIDs — applied as IN HIERARCHY.",
+								"description": "Filter by product IDs (from resolve_product; with production access also from resolve_material). Leaf or group UUIDs — applied as IN HIERARCHY.",
 							},
 							"warehouse_ids": map[string]any{
 								"type":        "array",
 								"items":       map[string]any{"type": "string"},
-								"description": "Filter by warehouse IDs (from resolve_warehouse). A production warehouse id is accepted only with the mcp:report:cost permission; without it such an id is silently ignored.",
+								"description": "Filter by warehouse IDs (from resolve_warehouse). A production warehouse id is accepted only with production access; if none of the ids resolves the call fails with 400.",
 							},
 						},
 					},
@@ -1086,7 +1086,7 @@ func GetTools() []Tool {
 		},
 		{
 			Name:        ToolPurchasesReport,
-			Description: "Get goods-purchase turnover (обороты поступления ТМЦ) from «ПриходнаяНакладная» documents for a period — by supplier, product, warehouse or time bucket. Amounts are NET of returns (ВидОперации=Возврат is subtracted) and include VAT — the correct purchases base for a DPO denominator. Only posted documents are counted. CURRENCY: line amounts are stored in the document currency, so `amount` is converted to the base currency at the document's rate; `amount_currency` keeps the raw document-currency figure and is only meaningful together with group_by=[\"currency\"]. IN TRANSIT: an invoice marked «в пути» posts neither stock nor a payable (the goods have not arrived), so by default such documents are EXCLUDED — pass in_transit=true for exactly those, or in_transit=\"any\" for everything; use goods_in_transit for the stock still on its way. Dimensions (group_by): supplier, firm, warehouse, product, product_group, currency, in_transit, day, week, month, delivery_date (default: supplier, month; day/week/month/delivery_date return ISO date strings). Measures: amount (base currency, incl. VAT), amount_currency, amount_without_vat, qty, documents (count of invoices) — default: amount. Filters: supplier_ids (UUIDs from resolve_customer — suppliers share the counterparty catalog; applied via IN HIERARCHY), firm_ids (UA/PL legal entity), product_ids (IN HIERARCHY, accepts group UUIDs), warehouse_ids. Requires the mcp:report:money permission; without mcp:report:cost the report covers goods for sale only — purchases of raw materials are excluded. sort.field must be a selected dimension or measure.",
+			Description: "Get goods-purchase turnover (обороты поступления ТМЦ) from «ПриходнаяНакладная» documents for a period — by supplier, product, warehouse or time bucket. Amounts are NET of returns (ВидОперации=Возврат is subtracted) and include VAT — the correct purchases base for a DPO denominator. Only posted documents are counted. CURRENCY: line amounts are stored in the document currency, so `amount` is converted to the base currency at the document's rate; `amount_currency` keeps the raw document-currency figure and is only meaningful together with group_by=[\"currency\"]. IN TRANSIT: an invoice marked «в пути» posts neither stock nor a payable (the goods have not arrived), so by default such documents are EXCLUDED — pass in_transit=true for exactly those, or in_transit=\"any\" for everything; use goods_in_transit for the stock still on its way. Dimensions (group_by): supplier, firm, warehouse, product, product_group, currency, in_transit, day, week, month, delivery_date (default: supplier, month; day/week/month/delivery_date return ISO date strings). Measures: amount (base currency, incl. VAT), amount_currency, amount_without_vat, qty, documents (count of invoices) — default: amount. Filters: supplier_ids (UUIDs from resolve_customer — suppliers share the counterparty catalog; applied via IN HIERARCHY), firm_ids (UA/PL legal entity), product_ids (IN HIERARCHY, accepts group UUIDs), warehouse_ids. Requires the mcp:report:money permission; without production access (granted in 1C to keys whose employee has a production role) the report covers goods for sale only — purchases of raw materials and production suppliers are excluded. sort.field must be a selected dimension or measure.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1117,7 +1117,7 @@ func GetTools() []Tool {
 							"product_ids": map[string]any{
 								"type":        "array",
 								"items":       map[string]any{"type": "string"},
-								"description": "Filter by product IDs (from resolve_product; with the mcp:report:cost permission also from resolve_material). Leaf or group UUIDs — applied as IN HIERARCHY.",
+								"description": "Filter by product IDs (from resolve_product; with production access also from resolve_material). Leaf or group UUIDs — applied as IN HIERARCHY.",
 							},
 							"warehouse_ids": map[string]any{
 								"type":        "array",
@@ -1164,7 +1164,7 @@ func GetTools() []Tool {
 		},
 		{
 			Name:        ToolGoodsInTransit,
-			Description: "Stock that is IN TRANSIT as of a date — paid for or ordered, already booked to the firm, but not yet accepted at the warehouse. It lives in a separate 1C register («ОстаткиТоваровВПути»), which is why none of it shows up in stock_balance: a purchase invoice flagged «в пути» posts here instead, and the same document moves the goods into the normal stock register once it is re-posted as arrived. Use it to answer 'what is on its way and when does it land', 'do we need to reorder or is it already coming', and to reconcile a stockout against incoming supply. Dimensions (group_by): warehouse (the destination), product, product_group, firm, status (how far along the delivery is), supplier, document (the source invoice) and delivery_date — the EXPECTED ARRIVAL date (ДатаПоставки from the invoice header; empty means no date was set, not 'no delivery'). Default: warehouse + product. Measures: qty, amount (base currency), amount_in_currency (cost-accounting currency) — both come pre-converted from the register, no rate juggling. Both amounts are what the supplier charges, i.e. purchase cost: they require the mcp:report:cost permission and are omitted from this enum otherwise. Default: qty + amount with that permission, qty alone without it. Rows whose balance nets to zero are omitted — those deliveries already arrived. Requires the mcp:report:stock permission; without mcp:report:cost, materials and production warehouses are excluded as everywhere else.",
+			Description: "Stock that is IN TRANSIT as of a date — paid for or ordered, already booked to the firm, but not yet accepted at the warehouse. It lives in a separate 1C register («ОстаткиТоваровВПути»), which is why none of it shows up in stock_balance: a purchase invoice flagged «в пути» posts here instead, and the same document moves the goods into the normal stock register once it is re-posted as arrived. Use it to answer 'what is on its way and when does it land', 'do we need to reorder or is it already coming', and to reconcile a stockout against incoming supply. Dimensions (group_by): warehouse (the destination), product, product_group, firm, status (how far along the delivery is), supplier, document (the source invoice) and delivery_date — the EXPECTED ARRIVAL date (ДатаПоставки from the invoice header; empty means no date was set, not 'no delivery'). Default: warehouse + product. Measures: qty, amount (base currency), amount_in_currency (cost-accounting currency) — both come pre-converted from the register, no rate juggling. Both amounts are what the supplier charges, i.e. purchase cost: they require the mcp:report:cost permission and are omitted from this enum otherwise. Default: qty + amount with that permission, qty alone without it. Rows whose balance nets to zero are omitted — those deliveries already arrived. Requires the mcp:report:stock permission; without production access, materials and production warehouses are excluded as everywhere else.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1181,7 +1181,7 @@ func GetTools() []Tool {
 							"product_ids": map[string]any{
 								"type":        "array",
 								"items":       map[string]any{"type": "string"},
-								"description": "Filter by product IDs (from resolve_product; with the mcp:report:cost permission also from resolve_material). Leaf or group UUIDs — applied as IN HIERARCHY.",
+								"description": "Filter by product IDs (from resolve_product; with production access also from resolve_material). Leaf or group UUIDs — applied as IN HIERARCHY.",
 							},
 							"warehouse_ids": map[string]any{
 								"type":        "array",
@@ -1716,7 +1716,7 @@ func GetTools() []Tool {
 							"product_ids": map[string]any{
 								"type":        "array",
 								"items":       map[string]any{"type": "string"},
-								"description": "Product or product-group UUIDs (from resolve_product; with mcp:report:cost also from resolve_material). Groups are expanded via IN HIERARCHY and never appear as rows.",
+								"description": "Product or product-group UUIDs (from resolve_product; with production access also from resolve_material). Groups are expanded via IN HIERARCHY and never appear as rows.",
 							},
 							"product_status": map[string]any{
 								"type":        "array",

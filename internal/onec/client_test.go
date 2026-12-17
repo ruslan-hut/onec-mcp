@@ -22,74 +22,64 @@ func withScopes(t *testing.T, scopes []string) context.Context {
 	})
 }
 
-// TestCostScoped — признак «есть право на себестоимость». Он входит в ключ кэша resolve_warehouse,
-// поэтому ошибка здесь означает выдачу производственных складов тем, кому они не положены.
-func TestCostScoped(t *testing.T) {
+// TestResolveCacheIsAccountSeparated — регрессия на отравление кэша: выдача resolve_customer /
+// resolve_product / resolve_warehouse зависит от учётки (элементы ДляПроизводства 1С отдаёт
+// только учёткам, чей сотрудник имеет роль производства). Если sub не входит в ключ, первый же
+// вызов учётки с доступом раздаёт поставщиков сырья и производственные склады всем остальным.
+func TestResolveCacheIsAccountSeparated(t *testing.T) {
 	cases := []struct {
-		name string
-		ctx  context.Context
-		want bool
+		name    string
+		resolve func(c *Client, ctx context.Context) error
 	}{
-		{"no auth (legacy static token)", context.Background(), true},
-		{"has cost scope", withScopes(t, []string{"mcp:resolve", scopeReportCost}), true},
-		{"without cost scope", withScopes(t, []string{"mcp:resolve", "mcp:report:sales"}), false},
-		{"no scopes at all", withScopes(t, nil), false},
+		{"customer", func(c *Client, ctx context.Context) error {
+			_, err := c.ResolveCustomer(ctx, "missgel", 10, false)
+			return err
+		}},
+		{"product", func(c *Client, ctx context.Context) error {
+			_, err := c.ResolveProduct(ctx, "гель", 10, false)
+			return err
+		}},
+		{"warehouse", func(c *Client, ctx context.Context) error {
+			_, err := c.ResolveWarehouse(ctx, "склад", 10)
+			return err
+		}},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := costScoped(tc.ctx); got != tc.want {
-				t.Errorf("costScoped() = %v, want %v", got, tc.want)
+			var hits int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&hits, 1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"candidates":[]}`))
+			}))
+			defer srv.Close()
+
+			client := NewClient(Settings{
+				BaseURL:         srv.URL,
+				Timeout:         5 * time.Second,
+				ReportTimeout:   5 * time.Second,
+				ResolveCacheTTL: time.Minute,
+			}, testLogger())
+			defer client.Close()
+
+			if err := tc.resolve(client, withSub(t, "u-production")); err != nil {
+				t.Fatalf("first account: %v", err)
+			}
+			if err := tc.resolve(client, withSub(t, "u-plain")); err != nil {
+				t.Fatalf("second account: %v", err)
+			}
+			if got := atomic.LoadInt32(&hits); got != 2 {
+				t.Errorf("hits = %d, want 2 — вторая учётка взяла ответ из кэша первой", got)
+			}
+
+			if err := tc.resolve(client, withSub(t, "u-plain")); err != nil {
+				t.Fatalf("repeat: %v", err)
+			}
+			if got := atomic.LoadInt32(&hits); got != 2 {
+				t.Errorf("hits = %d, want 2 — повтор той же учётки должен браться из кэша", got)
 			}
 		})
-	}
-}
-
-// TestResolveWarehouseCacheIsScopeSeparated — регрессия на отравление кэша: ответ 1С на
-// resolve_warehouse ЗАВИСИТ от прав вызывающего (производственные склады отдаются только
-// с mcp:report:cost). Если признак не входит в ключ, первый же cost-вызов раздаёт
-// производственные склады всем остальным до конца TTL.
-func TestResolveWarehouseCacheIsScopeSeparated(t *testing.T) {
-	var hits int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&hits, 1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"candidates":[]}`))
-	}))
-	defer srv.Close()
-
-	client := NewClient(Settings{
-		BaseURL:         srv.URL,
-		Timeout:         5 * time.Second,
-		ReportTimeout:   5 * time.Second,
-		ResolveCacheTTL: time.Minute,
-	}, testLogger())
-	defer client.Close()
-
-	costCtx := withScopes(t, []string{"mcp:resolve", scopeReportCost})
-	plainCtx := withScopes(t, []string{"mcp:resolve"})
-
-	if _, err := client.ResolveWarehouse(costCtx, "склад", 10); err != nil {
-		t.Fatalf("cost-scoped call: %v", err)
-	}
-	if got := atomic.LoadInt32(&hits); got != 1 {
-		t.Fatalf("hits = %d, want 1", got)
-	}
-
-	// Тот же запрос без права на себестоимость обязан сходить в 1С заново.
-	if _, err := client.ResolveWarehouse(plainCtx, "склад", 10); err != nil {
-		t.Fatalf("plain call: %v", err)
-	}
-	if got := atomic.LoadInt32(&hits); got != 2 {
-		t.Errorf("hits = %d, want 2 — запрос без cost-права взял ответ из cost-кэша", got)
-	}
-
-	// А повтор с теми же правами — уже из кэша.
-	if _, err := client.ResolveWarehouse(plainCtx, "склад", 10); err != nil {
-		t.Fatalf("plain repeat: %v", err)
-	}
-	if got := atomic.LoadInt32(&hits); got != 2 {
-		t.Errorf("hits = %d, want 2 — повтор с теми же правами должен браться из кэша", got)
 	}
 }
 
@@ -195,8 +185,8 @@ func TestScopeHeadersForwarded(t *testing.T) {
 	}
 }
 
-// withSub — контекст с конкретной учётной записью. Для resolve_firm важен именно sub:
-// список видимых фирм задаётся правами учётки в 1С, а не scope.
+// withSub — контекст с конкретной учётной записью. Для resolve_firm и для элементов ДляПроизводства
+// в resolve_customer / product / warehouse важен именно sub: видимость задаётся учёткой в 1С, а не scope.
 func withSub(t *testing.T, sub string) context.Context {
 	t.Helper()
 	return oauth.ContextWithAuth(context.Background(), &oauth.AuthInfo{

@@ -132,12 +132,14 @@ in `handleToolsCall`. They come in families, each closed by one scope:
 
 `mcp:report:cost` is not only a tool-level gate: it strips the `CostMeasures` (`sales_report`
 cost/profit/margin, `stock_balance.amount`, `goods_in_transit` amounts) from other families'
-schemas, and it widens what shared tools return
-(`resolve_warehouse` lists production warehouses, `stock_balance` / `availability_report` cover
-materials on them — 1C decides this from the `X-MCP-Scopes` header). Anything whose *content*
-depends on the caller's scopes must carry that fact in its `resolveCache` key — see
-`costScoped` in `internal/onec/client.go`, otherwise one cost-scoped call poisons the cache for
-everyone else until the TTL expires.
+schemas.
+
+The production contour (`ДляПроизводства`: raw-material suppliers, production warehouses,
+materials) in the shared tools is NOT tied to a scope: 1C opens it per account, by the production
+role of the key's employee (`X-MCP-Sub`). Anything whose *content* depends on the caller must carry
+that fact in its `resolveCache` key — resolve_customer / product / warehouse / firm are keyed by
+`sub` (`accountCacheScope` in `internal/onec/client.go`), otherwise one account's output poisons
+the cache for everyone else until the TTL expires.
 
 ### Capabilities profile
 

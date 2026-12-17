@@ -203,9 +203,9 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 }
 
 func (c *Client) ResolveCustomer(ctx context.Context, query string, limit int, includeGroups bool) (*ResolveCustomerResponse, error) {
-	cacheKey := "customer"
+	cacheKey := "customer|" + accountCacheScope(ctx)
 	if includeGroups {
-		cacheKey = "customer+groups"
+		cacheKey = "customer+groups|" + accountCacheScope(ctx)
 	}
 	if cached, ok := c.cacheGet(ctx, cacheKey, query, limit); ok {
 		var resp ResolveCustomerResponse
@@ -247,29 +247,16 @@ func cacheEntity(ctx context.Context, entity string) string {
 	return entity
 }
 
-// scopeReportCost — дубль mcp.ScopeReportCost: пакет onec не может импортировать mcp
-// (обратная зависимость). При изменении значения править оба места.
-const scopeReportCost = "mcp:report:cost"
-
-// costScoped — есть ли у вызывающего право на себестоимость. От него зависит СОДЕРЖИМОЕ
-// ответа 1С (производственные склады в resolve_warehouse), поэтому признак обязан входить
-// в ключ кэша: иначе первый же вызов от cost-ключа отдал бы производственные склады
-// всем остальным до конца TTL.
-// auth == nil — легаси-режим без OAuth: заголовок X-MCP-Scopes не отправляется, 1С трактует
-// его отсутствие как полный доступ, поэтому здесь тоже true.
-func costScoped(ctx context.Context) bool {
-	auth := oauth.FromContext(ctx)
-	if auth == nil {
-		return true
-	}
-	return auth.HasScope(scopeReportCost)
+// accountCacheScope — доля ключа кэша, зависящая от учётной записи. Выдача resolve_customer /
+// resolve_product / resolve_warehouse включает элементы ДляПроизводства только для учёток,
+// чей сотрудник имеет в 1С роль производства, — 1С решает это по X-MCP-Sub, гейт прав не знает.
+// Поэтому ключ разводится по sub: иначе выдача одной учётки досталась бы другой до конца TTL.
+func accountCacheScope(ctx context.Context) string {
+	return firmCacheScope(ctx)
 }
 
 func (c *Client) ResolveWarehouse(ctx context.Context, query string, limit int) (*ResolveWarehouseResponse, error) {
-	cacheKey := "warehouse"
-	if costScoped(ctx) {
-		cacheKey = "warehouse+production"
-	}
+	cacheKey := "warehouse|" + accountCacheScope(ctx)
 	if cached, ok := c.cacheGet(ctx, cacheKey, query, limit); ok {
 		var resp ResolveWarehouseResponse
 		if err := json.Unmarshal(cached, &resp); err == nil {
@@ -318,9 +305,9 @@ func (c *Client) ResolveMaterial(ctx context.Context, query string, limit int, i
 }
 
 func (c *Client) ResolveProduct(ctx context.Context, query string, limit int, includeGroups bool) (*ResolveProductResponse, error) {
-	cacheKey := "product"
+	cacheKey := "product|" + accountCacheScope(ctx)
 	if includeGroups {
-		cacheKey = "product+groups"
+		cacheKey = "product+groups|" + accountCacheScope(ctx)
 	}
 	if cached, ok := c.cacheGet(ctx, cacheKey, query, limit); ok {
 		var resp ResolveProductResponse
