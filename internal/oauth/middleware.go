@@ -59,7 +59,7 @@ func (s *Server) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, ok := extractBearer(r)
 		if !ok {
-			s.logger.Warn("oauth.token.refused", "reason", "no_bearer", "remote", clientIP(r))
+			s.logger.Warn("oauth.token.refused", "reason", "no_bearer", "remote", ClientIP(r))
 			s.unauthorized(w, "invalid_token", "missing bearer token")
 			return
 		}
@@ -68,7 +68,7 @@ func (s *Server) Middleware(next http.Handler) http.Handler {
 		access, err := s.storage.GetActiveAccessToken(r.Context(), s.cfg.Tenant, token)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
-				s.logger.Warn("oauth.token.refused", "reason", "not_found", "remote", clientIP(r))
+				s.logger.Warn("oauth.token.refused", "reason", "not_found", "remote", ClientIP(r))
 				s.unauthorized(w, "invalid_token", "token is invalid or expired")
 				return
 			}
@@ -83,7 +83,7 @@ func (s *Server) Middleware(next http.Handler) http.Handler {
 		if access.Resource != s.resource() {
 			s.logger.Warn("oauth.token.refused",
 				"reason", "audience_mismatch",
-				"remote", clientIP(r),
+				"remote", ClientIP(r),
 				"sub", access.Sub,
 				"expected", s.resource(),
 				"actual", access.Resource,

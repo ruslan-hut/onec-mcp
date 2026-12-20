@@ -3,8 +3,9 @@ module example.com/mcp-sales-mvp
 go 1.25.0
 
 require (
-	github.com/go-chi/chi/v5 v5.2.3
+	github.com/go-chi/chi/v5 v5.5.0
 	github.com/ilyakaznacheev/cleanenv v1.5.0
+	modernc.org/sqlite v1.50.1
 )
 
 require (
@@ -22,6 +23,5 @@ require (
 	modernc.org/libc v1.72.3 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
-	modernc.org/sqlite v1.50.1 // indirect
 	olympos.io/encoding/edn v0.0.0-20201019073823-d3554ca0b0a3 // indirect
 )

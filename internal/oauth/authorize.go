@@ -86,7 +86,7 @@ func (s *Server) authorizePOST(w http.ResponseWriter, r *http.Request) {
 	user, err := s.verifyAccessKey(r.Context(), accessKey)
 	if err != nil {
 		// Сообщение специально расплывчатое — не подсказывать атакующему, что не так
-		s.logger.Warn("oauth.login.failed", "remote", r.RemoteAddr, "client_id", req.ClientID)
+		s.logger.Warn("oauth.login.failed", "remote", ClientIP(r), "client_id", req.ClientID)
 		s.renderLogin(w, req, client, "Invalid access key")
 		return
 	}

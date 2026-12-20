@@ -66,7 +66,7 @@ func serveResolveRefs(t *Tenant, w http.ResponseWriter, r *http.Request) {
 	user, err := t.Verifier.Verify(r.Context(), key)
 	if err != nil {
 		if keyRejected(err) {
-			log.Warn("refs.resolve.refused", "reason", "invalid_key", "remote", r.RemoteAddr)
+			log.Warn("refs.resolve.refused", "reason", "invalid_key", "remote", oauth.ClientIP(r))
 			writeUnauthorized(w)
 			return
 		}

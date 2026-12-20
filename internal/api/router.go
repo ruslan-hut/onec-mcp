@@ -43,7 +43,9 @@ func NewRouter(reg *Registry, adminHandler http.Handler, limiters *OAuthLimiters
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	// nginx на хосте перезаписывает X-Real-IP $remote_addr; True-Client-IP и XFF он пропускает от
+	// клиента, поэтому читаем только X-Real-IP и только от loopback-пира.
+	r.Use(middleware.ClientIPFromHeader("X-Real-IP", "127.0.0.1/32", "::1/128"))
 	r.Use(RequestLogger(logger))
 	r.Use(middleware.Recoverer)
 

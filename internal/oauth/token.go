@@ -163,7 +163,7 @@ func (s *Server) tokenRefreshToken(w http.ResponseWriter, r *http.Request) {
 			s.logger.Warn("oauth.token.replay_detected",
 				"sub", oldRefresh.Sub,
 				"client_id", oldRefresh.ClientID,
-				"remote", clientIP(r),
+				"remote", ClientIP(r),
 				"revoked", revoked,
 			)
 			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "refresh_token is invalid or revoked")

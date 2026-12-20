@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 // FixedWindowLimiter — простой счётчик с фиксированным окном по ключу.
@@ -68,12 +70,13 @@ func (l *FixedWindowLimiter) Cleanup() {
 	}
 }
 
-// Middleware — chi-совместимая обёртка. Ключ берётся из RemoteAddr (chi.RealIP уже выставил его из XFF).
+// Middleware — chi-совместимая обёртка. Ключ — ClientIP: X-Real-IP только от nginx на loopback,
+// иначе TCP-пир.
 // При превышении лимита отдаём 429 с Retry-After (RFC 6585).
 func (l *FixedWindowLimiter) Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			key := clientIP(r)
+			key := ClientIP(r)
 			ok, retryAfter := l.Allow(key)
 			if !ok {
 				secs := int(retryAfter.Seconds())
@@ -90,8 +93,12 @@ func (l *FixedWindowLimiter) Middleware() func(http.Handler) http.Handler {
 	}
 }
 
-// clientIP — без порта; пустая строка если разобрать не получилось (всё равно лимитим под одним пустым ключом).
-func clientIP(r *http.Request) string {
+// ClientIP — IP клиента без порта: то, что положил middleware.ClientIPFromHeader в роутере, а без
+// него (тесты, запрос мимо роутера) — хост из RemoteAddr.
+func ClientIP(r *http.Request) string {
+	if ip := middleware.GetClientIP(r.Context()); ip != "" {
+		return ip
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr

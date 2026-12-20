@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"example.com/mcp-sales-mvp/internal/oauth"
 	"example.com/mcp-sales-mvp/internal/tenant"
 )
 
@@ -84,7 +85,7 @@ func (h *Handler) basicAuth(next http.Handler) http.Handler {
 		userOK := subtle.ConstantTimeCompare([]byte(user), []byte(h.cfg.Username)) == 1
 		passOK := subtle.ConstantTimeCompare([]byte(pass), []byte(h.cfg.Password)) == 1
 		if !ok || !userOK || !passOK {
-			h.logger.Warn("admin.auth.failed", "remote", r.RemoteAddr, "path", r.URL.Path)
+			h.logger.Warn("admin.auth.failed", "remote", oauth.ClientIP(r), "path", r.URL.Path)
 			w.Header().Set("WWW-Authenticate", `Basic realm="onec-mcp admin", charset="UTF-8"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
