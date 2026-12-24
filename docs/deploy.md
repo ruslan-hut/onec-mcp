@@ -4,7 +4,7 @@
 
 ## 1. 1С (разово, для каждой базы)
 
-- [ ] Перечисление `MCPScopes`, справочник `MCP_Accounts`, URL-шаблон `/auth/verify` в HTTPService `MCP` — создано в Конфигураторе.
+- [ ] Перечисление `MCPScopes`, справочник `MCP_Accounts`, URL-шаблоны `/auth/verify` и `/auth/status` в HTTPService `MCP` — создано в Конфигураторе.
 - [ ] Отдельный пользователь 1С под гейт (Basic).
 - [ ] `GET /mcp/health` отвечает.
 
@@ -12,6 +12,7 @@
 
 - [ ] A-запись `onec.nomadus.net` → сервер гейта. Одного хоста хватает на все базы — они разделяются слагом в пути.
 - [ ] Reverse-proxy (nginx/Caddy) с HTTPS на `127.0.0.1:8088`. **HTTPS обязателен** (ChatGPT не примет HTTP).
+- [ ] Прокси стоит на том же хосте и перезаписывает `X-Real-IP` адресом клиента (nginx: `proxy_set_header X-Real-IP $remote_addr;`) — по нему считаются rate-limit и пишется `remote` в логах.
 - [ ] Прокси проксирует `/` целиком: под корнем живут и `/health`, и `/.well-known/*`, и все `/{slug}/*`.
 
 ## 3. Установка

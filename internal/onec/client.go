@@ -56,15 +56,8 @@ type Client struct {
 	capsExpire time.Time
 }
 
-// CapabilitiesVersion — текущая версия структуры профиля (opt-in, tools.available).
-// MinCapabilitiesVersion — самая старая, которую гейт ещё читает: версия 1 (opt-out,
-// tools.unavailable) оставлена на переходный период, чтобы гейт можно было выкатить раньше,
-// чем обновятся базы. Когда все базы отдадут версию 2 — поднять до 2 и удалить ветку версии 1
-// в Capabilities.ToolAvailable.
-const (
-	CapabilitiesVersion    = 2
-	MinCapabilitiesVersion = 1
-)
+// CapabilitiesVersion — версия структуры профиля, которую понимает гейт (opt-in, tools.available).
+const CapabilitiesVersion = 2
 
 // DefaultQueryTimeout — таймаут произвольного запроса: он может сканировать целые таблицы,
 // и обрывать его по отчётному таймауту значило бы терять ответ, который 1С ещё считает.
@@ -721,10 +714,9 @@ func (c *Client) Capabilities(ctx context.Context) *Capabilities {
 		c.logger.Error("onec.capabilities.missing",
 			"hint", "1C health carries no capabilities profile; no tools are confirmed")
 		got = &Capabilities{Version: CapabilitiesVersion}
-	case got.Version < MinCapabilitiesVersion || got.Version > CapabilitiesVersion:
+	case got.Version != CapabilitiesVersion:
 		c.logger.Error("onec.capabilities.version_mismatch",
-			"profile", got.Profile, "got", got.Version,
-			"min", MinCapabilitiesVersion, "max", CapabilitiesVersion)
+			"profile", got.Profile, "got", got.Version, "want", CapabilitiesVersion)
 		got = &Capabilities{Profile: got.Profile, Version: CapabilitiesVersion}
 	}
 

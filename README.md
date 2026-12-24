@@ -15,8 +15,9 @@ A Go service that acts as a gateway between an LLM/MCP client and 1C ERP via HTT
 - **Stock reporting** - stock balances as of a date, availability (out-of-stock days), goods in transit, and reserves
 - **Money reporting** - cash-on-hand balances and cash flow turnovers
 - **Settlements & purchases** - receivables/payables balances (ДЗ/КЗ, expanded by sign) and goods-purchase turnover; together with stock they cover the full Cash Conversion Cycle (DIO/DSO/DPO)
+- **Prices** - price types, price lists as of a date, and price change history
 - **Production** - bills of materials (specifications, cost, explosion, where-used, versions) and production output/consumption
-- **Admin & audit** - 1C event log, object history, document search, raw document/catalog cards, register records, and scheduled-job status
+- **Admin & audit** - 1C event log, object history, document search, raw document/catalog cards, register records, and scheduled-job status, and arbitrary read-only queries
 - **MCP protocol support** - JSON-RPC 2.0 endpoint for LLM integration
 - **OAuth 2.0** - per-user keys, scope-based tool access, and audit logging
 - **Multi-database** - several 1C databases behind one gateway, each under its own path slug and its own OAuth authorization server
@@ -105,6 +106,7 @@ token, independent of OAuth. See the
 |----------|-------------|
 | [API Reference](docs/api.md) | REST and MCP endpoint specifications |
 | [Testing Guide](docs/testing.md) | What can be tested without 1C backend |
+| [Deploy Checklist](docs/deploy.md) | Full deployment: 1C, TLS proxy, CI or manual install, config |
 | [1C Integration](docs/onec-integration.md) | Expected 1C endpoints and formats |
 | [OAuth Setup & Admin Guide](docs/oauth-setup.md) | Connecting Claude/ChatGPT, issuing per-user keys, audit log, troubleshooting |
 
@@ -146,6 +148,7 @@ token, independent of OAuth. See the
 | `/{slug}/resolve/sales_channel` | POST | Search sales channels |
 | `/{slug}/reports/sales` | POST | Sales report |
 | `/{slug}/reports/stock` | POST | Stock balance report |
+| `/{slug}/refs/resolve` | POST | UUID → name for OpsCore (Bearer = MCP key, OAuth only) |
 | `/{slug}/mcp` | POST | MCP JSON-RPC 2.0 |
 | `/.well-known/oauth-protected-resource/{slug}/mcp` | GET | OAuth resource metadata (RFC 9728) |
 | `/.well-known/oauth-authorization-server/{slug}` | GET | OAuth server metadata (RFC 8414) |
@@ -158,7 +161,7 @@ that look for it beneath the resource prefix instead of the canonical
 path-insertion form.
 
 The REST surface is deliberately narrow — the four resolvers and the sales and
-stock reports above. Everything else (money, production, admin tools) is
+stock reports above, plus `refs/resolve`. Everything else (money, prices, production, admin tools) is
 available only through MCP.
 
 REST endpoints are mounted only for databases that set an API token; the OAuth
@@ -167,7 +170,7 @@ serves no routes at all.
 
 ## MCP Tools
 
-All 39 tools, grouped by the scope that closes them (`ToolScopes` in
+All 43 tools, grouped by the scope that closes them (`ToolScopes` in
 `internal/mcp/tools.go`). A database exposes only the tools it confirms in its
 capabilities profile (`tools.available` in `GET /mcp/health`).
 
@@ -195,6 +198,9 @@ capabilities profile (`tools.available` in `GET /mcp/health`).
 | `receivables_balance` | `mcp:report:money` | Customer receivables (ДЗ) and advances received, expanded by sign |
 | `payables_balance` | `mcp:report:money` | Supplier payables (КЗ) and advances issued, expanded by sign |
 | `purchases_report` | `mcp:report:money` | Goods-purchase turnover by supplier / product / warehouse / month (net of returns, base currency) |
+| `resolve_price_type` | `mcp:report:prices` | Search price types (purchase / cost types only with `mcp:report:cost`) |
+| `price_list` | `mcp:report:prices` | Product prices as of a date for 1-10 price types |
+| `price_history` | `mcp:report:prices` | Every price change in a period |
 | `resolve_material` | `mcp:report:cost` | Search raw materials and components — the production-only half of the same item catalog |
 | `product_specification` | `mcp:report:cost` | Bill of materials for a product as of a date |
 | `specification_cost` | `mcp:report:cost` | Planned material cost of a product per its bill of materials |
@@ -226,9 +232,11 @@ scopes and `tools/call` is rejected without the matching scope.
 | `mcp:report:stock` | Stock balance, availability, goods in transit, reserves |
 | `mcp:report:money` | Cash, cash flow, receivables, payables, purchases — and their resolvers (`resolve_cash`, `resolve_cost_article`, `resolve_operation`) |
 | `mcp:report:cost` | Cost measures and the production tools (see below) |
+| `mcp:report:prices` | Price types, price list, price history and the list-price measures of `sales_report` |
 | `mcp:admin:eventlog` | Event log, object history, document search (the log contains PII) |
 | `mcp:admin:data` | Raw document / catalog cards, register records, scheduled jobs |
 | `mcp:admin:query` | Arbitrary read-only 1C query (not included in `mcp:admin:data`) |
+| `mcp:resolve:refs` | Not a tool: `POST /{slug}/refs/resolve` for OpsCore |
 
 Every scope a tool needs is always added to `supported_scopes` (global and
 per-database), so a tool cannot silently vanish because its scope was left out
@@ -249,6 +257,6 @@ it per account when the key's employee has a production role in the database
 hides it from everyone else — in resolvers and in reports alike. A report filter
 (`*_ids`) none of whose ids resolves for the key fails with 400 instead of running
 unfiltered. Since the resolver output depends on the account, the resolve cache of
-customers, products and warehouses is keyed by `sub`. Scopes are enforced
+customers, products, warehouses and firms is keyed by `sub`. Scopes are enforced
 again on the 1C side via the `X-MCP-Scopes` header (defense in depth). See the
 [OAuth Setup & Admin Guide](docs/oauth-setup.md) for issuing per-user keys.

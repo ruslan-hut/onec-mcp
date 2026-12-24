@@ -7,13 +7,15 @@ go test ./...
 go test -race ./...
 ```
 
-Tests live in three packages:
+Tests live in these packages:
 
 - `internal/mcp` — JSON-RPC handler, scope filtering of `tools/list` / `tools/call`, the
   capabilities profile (`testdata/upp_profile.json`) and `ToolScopes` consistency;
 - `internal/oauth` — the authorization server end to end (DCR, authorize + PKCE, token, refresh, audience
-  checks, tenant isolation) and the SQLite storage;
-- `internal/onec` — the 1C HTTP client, the resolve cache, capabilities parsing and request models.
+  checks, tenant isolation, account re-check) and the SQLite storage;
+- `internal/onec` — the 1C HTTP client, the resolve cache, capabilities parsing and request models;
+- `internal/api` — `refs/resolve` and the client IP behind the rate limits;
+- `internal/tenant` — the tenant store.
 
 No real 1C is needed: 1C is replaced by `httptest` servers, SQLite is a temporary file under
 `t.TempDir()` (pure-Go `modernc.org/sqlite`). No build tags, env vars or config files are
@@ -109,7 +111,7 @@ curl -X POST http://localhost:8088/tenant1/mcp \
 ```
 
 **Expected:** JSON with all tools from `GetTools()` in `internal/mcp/tools.go` and their
-schemas — 39 at the time of writing (`resolve_customer`, `resolve_warehouse`, `sales_report`, …).
+schemas — 43 at the time of writing (`resolve_customer`, `resolve_warehouse`, `sales_report`, …).
 
 The list is not filtered by scopes here: a static token carries no scopes, scope filtering
 applies only to OAuth tokens. It is narrowed only by the database's capabilities profile —

@@ -10,9 +10,9 @@ behind the endpoint; 1C re-checks it from the `X-MCP-Scopes` header.
 
 | Endpoint | Description | Scope |
 |----------|-------------|-------|
-| `POST /mcp/resolve/customer` | Search customers | `mcp:resolve` |
-| `POST /mcp/resolve/warehouse` | Search warehouses (production ones only for `mcp:report:cost`) | `mcp:resolve` |
-| `POST /mcp/resolve/product` | Search products (goods for sale) | `mcp:resolve` |
+| `POST /mcp/resolve/customer` | Search customers (production ones only with production access) | `mcp:resolve` |
+| `POST /mcp/resolve/warehouse` | Search warehouses (production ones only with production access) | `mcp:resolve` |
+| `POST /mcp/resolve/product` | Search products (materials only with production access) | `mcp:resolve` |
 | `POST /mcp/resolve/material` | Search raw materials / components (items flagged `ДляПроизводства`) | `mcp:report:cost` |
 | `POST /mcp/resolve/firm` | Search firms / legal entities (Фирмы / Организации) | `mcp:resolve` |
 | `POST /mcp/resolve/sales_channel` | Search sales channels | `mcp:resolve` |
@@ -24,10 +24,10 @@ behind the endpoint; 1C re-checks it from the `X-MCP-Scopes` header.
 | `POST /mcp/reports/customer_summary` | One customer's summary | `mcp:report:sales` |
 | `POST /mcp/reports/returns` | Customer returns over a period | `mcp:report:sales` |
 | `POST /mcp/reports/stock` | Stock balance report | `mcp:report:stock` |
-| `POST /mcp/reports/availability` | Availability (out-of-stock days) report — see `category-watchdog-contract.md` | `mcp:report:stock` |
+| `POST /mcp/reports/availability` | Availability (out-of-stock days) report | `mcp:report:stock` |
 | `POST /mcp/reports/goods_in_transit` | Goods in transit balance (ОстаткиТоваровВПути) | `mcp:report:stock` |
 | `POST /mcp/reports/reserves` | Stock reserves detail (РезервыТоваров) | `mcp:report:stock` |
-| `POST /mcp/reports/product_details` | Batch product status attributes — see `category-watchdog-contract.md` | `mcp:resolve` |
+| `POST /mcp/reports/product_details` | Batch product status attributes | `mcp:resolve` |
 | `POST /mcp/reports/cash_balance` | Cash balance | `mcp:report:money` |
 | `POST /mcp/reports/cash_flow` | Cash flow | `mcp:report:money` |
 | `POST /mcp/reports/receivables` | Receivables balance (ДЗ) | `mcp:report:money` |
@@ -44,8 +44,9 @@ behind the endpoint; 1C re-checks it from the `X-MCP-Scopes` header.
 | `POST /mcp/admin/catalog_item` | One catalog item with all its attributes | `mcp:admin:data` |
 | `POST /mcp/admin/jobs_status` | Scheduled jobs: enabled flag, schedule, last runs | `mcp:admin:data` |
 | `POST /mcp/admin/query` | Arbitrary read-only query in the 1C query language | `mcp:admin:query` |
+| `POST /mcp/resolve/refs` | UUID → name for OpsCore | `mcp:resolve:refs` |
 | `POST /mcp/auth/verify` | Verify an MCP key on the OAuth login form | — |
-| `POST /mcp/auth/status` | Current state of an MCP account by `sub`, asked on token refresh (bare 404 = not implemented yet) | — |
+| `POST /mcp/auth/status` | Current state of an MCP account by `sub`, asked on token refresh (bare 404 = not implemented) | — |
 | `GET /mcp/health` | Liveness + capabilities profile (see below) | — |
 
 The base URL is the per-database **1C address** set at `/admin` (see "Connection settings"
@@ -54,10 +55,10 @@ below); the `/mcp/...` paths are appended to it.
 Timeouts: `/mcp/resolve/*`, `/mcp/auth/*` and `/mcp/health` use the database's short
 timeout (default 8000 ms); `/mcp/reports/*` **and `/mcp/admin/*`** use the report timeout
 (default 45000 ms) — the event log is scanned sequentially and a day's selection easily
-exceeds 8 s. `/mcp/admin/query` alone has its own timeout of 120 s (`onec.DefaultQueryTimeout`):
+exceeds 8 s. `/mcp/resolve/refs` also runs on the report timeout: it carries up to 500 refs. `/mcp/admin/query` alone has its own timeout of 120 s (`onec.DefaultQueryTimeout`):
 an arbitrary query can scan whole tables.
 
-The production block (latest addition) adds nine more report endpoints, all gated by
+The production block is nine report endpoints, all gated by
 `mcp:report:cost` and all passthrough — the gate forwards the body and returns the 1C response
 as-is, so fields can be added on the 1C side without touching Go:
 
@@ -83,11 +84,6 @@ ignoring an unsupported key is the one outcome that must not happen: 1C returns 
 the whole database, the agent believes the sample was narrowed, and nothing in the response
 reveals the substitution. A refusal costs one retry; a silently ignored filter is a wrong
 answer that looks right.
-
-This is not hypothetical. `sales_report` accepted `product_ids` in the body for months —
-the key passed schema validation, was dropped when the gate decoded the request into its
-typed filter struct, never reached 1C, and every "sales of this SKU" question was answered
-with company-wide totals.
 
 Two rules follow, one per side:
 
@@ -156,7 +152,7 @@ Expected behaviour on the 1C side:
    not an empty report, which an LLM would read as "there were no sales";
 7. `resolve/firm` returns only allowed firms, so the list itself does not disclose the group
    structure;
-8. no `X-MCP-Sub` (legacy static-token mode, OAuth off) — no restriction either, for the same
+8. no `X-MCP-Sub` (static-token mode, OAuth off) — no restriction either, for the same
    reason as an empty list: the restriction lives on the account, and without one there is
    nothing to restrict by.
 
@@ -167,6 +163,22 @@ allowed firms from it.
 Where firms are not used to separate access, implement step 1 as a stub returning an empty list;
 everything else then degrades to a no-op.
 
+## Production access (`ДляПроизводства`)
+
+Raw-material suppliers, production warehouses and materials — items flagged `ДляПроизводства` —
+are hidden from a key unless its account has **production access**. This is not a scope: 1C
+decides it per account from `X-MCP-Sub`, by the infobase roles of the key's employee
+(`ПолныеПрава`, `ПользовательПроизводство`, `ДополнительноПроизводство`), and applies it to
+resolvers and reports alike. `mcp:report:cost` does not open it.
+
+- without access such items do not exist: resolvers do not return them, reports exclude them;
+- a `*_ids` filter none of whose ids resolves for the key fails with 400
+  `<key>: no existing … resolved` — the report never runs unfiltered;
+- the tools gated by `mcp:report:cost` as a whole (`resolve/material`, specifications,
+  production reports) are closed by that scope alone.
+
+A database without a production contour has nothing to implement here.
+
 ## Authentication
 
 The Go service always authenticates to 1C with Basic auth — there is no other method:
@@ -176,7 +188,7 @@ Authorization: Basic base64(username:password)
 ```
 
 Username and password are per-database settings (see below). With OAuth on, every call made on
-behalf of a caller also carries `X-MCP-Sub` and `X-MCP-Scopes` (comma-separated); in the legacy
+behalf of a caller also carries `X-MCP-Sub` and `X-MCP-Scopes` (comma-separated); in
 static-token mode neither header is sent.
 
 ## Endpoints: MCP account verification (OAuth)
@@ -224,8 +236,8 @@ How the gate reacts:
 - network error, 5xx or a structured 404 — the client gets `503 server_error` with
   `Retry-After: 30` and the refresh token is **not** spent.
 
-Chains started before `key_version` existed adopt the marker on their first refresh; a key
-reissued before that refresh goes unnoticed for such a chain.
+A chain without a marker (1C did not send `key_version` at login) adopts it from the first
+status that carries one; a key reissued before that goes unnoticed for such a chain.
 
 `anonymous` on refresh: `true` / `false` replace the chain's flag; a **missing** field keeps the
 flag the chain logged in with — a status that forgot the field must not lift the mode. To lift
@@ -368,12 +380,12 @@ endpoints, `auth/*` and `health` are never cached here.
 - Key: entity + `lowercase(trim(query))` + `limit`. Queries differing only in case or surrounding
   spaces share one entry, so 1C search must not depend on them.
 - `include_groups=true` gets its own entry (customer, product, material, cost_article).
-- `warehouse` is split by whether the caller holds `mcp:report:cost` (with it, the answer
-  includes production warehouses); the legacy mode without OAuth counts as holding it.
-- `firm` is split by the caller's `sub`, because the allowed firm list is per account.
-- No other split: if a resolver's answer depends on anything else about the caller (other
-  scopes, the account), it must not be served through this cache — tell the gate side so the
-  key is extended.
+- `customer`, `product`, `warehouse` and `firm` are split by the caller's `sub`: production
+  access and the allowed firm list are per account. Static-token mode has one shared entry.
+- Anonymous accounts have entries of their own.
+- No other split: `material`, `sales_channel`, `cash`, `cost_article` and `operation` are shared
+  by all accounts. If the answer of one of them starts to depend on the caller, the gate's cache
+  key has to be extended first.
 - At most 10000 entries per database; beyond that entries are evicted at random.
 
 ---
@@ -431,6 +443,7 @@ Content-Type: application/json
 | `candidates[].phone` | string | No | Phone number for disambiguation |
 | `candidates[].city` | string | No | City for disambiguation |
 | `candidates[].archived` | boolean | No | Whether customer is archived |
+| `candidates[].price_type` | object | No | Default price type of the customer `{id,label}`; `null` when not set |
 
 ### Notes
 
@@ -462,9 +475,8 @@ Content-Type: application/json
 | `query` | string | Search query (name or code) |
 | `limit` | integer | Maximum results to return |
 
-No `include_groups`. Production warehouses (`ДляПроизводства`) are returned only when
-`X-MCP-Scopes` contains `mcp:report:cost` (or the header is absent — legacy mode, full access);
-for other keys they do not exist.
+No `include_groups`. Production warehouses are returned only with
+[production access](#production-access-дляпроизводства).
 
 ### Response
 
@@ -552,17 +564,32 @@ Content-Type: application/json
 | `candidates[].unit` | string | No | Base unit of measure (БазоваяЕдиницаИзмерения) — the unit of stock / availability quantities |
 | `candidates[].archived` | boolean | No | Whether product is archived |
 | `candidates[].is_group` | boolean | Yes | The item is a catalog group (ЭтоГруппа), not a product. Appears only with `include_groups=true`, but always sent: `false` is meaningful. |
-| `candidates[].status` | object | No | Жизненный цикл: `{code,label}`; code ∈ `new` \| `active` \| `phasing_out` \| `excluded` |
-| `candidates[].status_changed_at` | string | No | Дата последней смены статуса (YYYY-MM-DD); пусто, если статус не менялся с момента внедрения истории |
-| `candidates[].markets` | array | No | Разрешённые рынки: подмножество `UA` \| `EU` \| `OTHER` |
-| `candidates[].eu_certification` | object | No | Сертификация EU: `{code,label}`; code ∈ `certified` \| `in_process` \| `not_required` |
+| `candidates[].status` | object | No | Lifecycle status `{code,label}`, see below |
+| `candidates[].status_changed_at` | string | No | Date of the last status change (YYYY-MM-DD); empty when the status history has no record |
+| `candidates[].markets` | array | No | Markets the product may be sold in: subset of `UA` \| `EU` \| `OTHER` |
+| `candidates[].eu_certification` | object | No | EU certification `{code,label}`, see below |
+
+### Product status attributes
+
+1C derives them from the item card; the gate passes them through without interpreting. The codes
+are part of the contract and never translated — the display text goes into `label`. All four
+attributes are optional: a database without them omits the fields. The same attributes come from
+`product_details`; the `status` codes are also the values of `filters.product_status`.
+
+| Attribute | Code | Meaning |
+|-----------|------|---------|
+| `status` | `new` | New item |
+| | `active` | Regular item; also when the status is not set |
+| | `phasing_out` | Being withdrawn, still offered on the site |
+| | `excluded` | Withdrawn, no longer offered on the site |
+| `eu_certification` | `not_required` | Certification is not needed |
+| | `certified` | Certified |
+| | `in_process` | Needed but not obtained |
 
 ### Notes
 
 - Если `query` похож на UUID и соответствует существующему товару — возвращается один кандидат с этим UUID, без полнотекстового поиска.
-- Товары с пометкой `ДляПроизводства` исключаются на стороне 1С (внутренние/производственные позиции).
-- Статусные поля (`status` / `status_changed_at` / `markets` / `eu_certification`) вычисляются на стороне 1С из реквизитов карточки (хелперы `CommonModules/MCP`) — гейт их только пробрасывает. Старые сборки 1С поля не отдают (все `omitempty`).
-- Временная логика `markets` (до согласования точной): `ДоставкаЗаГраницуЗапрещена=Истина → ["UA"]`, иначе `["UA","EU","OTHER"]`.
+- Товары с пометкой `ДляПроизводства` возвращаются только учёткам с доступом к производству.
 
 ---
 
@@ -574,7 +601,8 @@ Content-Type: application/json
 ```
 
 The counterpart of `resolve/product`: the same item catalog, but only items **with** the
-`ДляПроизводства` flag (сырьё, комплектующие). The two never overlap. Gated by `mcp:report:cost`.
+`ДляПроизводства` flag (сырьё, комплектующие). Gated by `mcp:report:cost`; without production
+access `resolve/product` never returns these items.
 
 Request: `{query, limit, include_groups}` — same fields as Resolve Product.
 
@@ -639,6 +667,7 @@ Content-Type: application/json
 | `filters.sales_channel_ids` | array | No | Filter by sales channel GUIDs (from `/mcp/resolve/sales_channel`), `IN HIERARCHY` — a parent node (`B2B`) matches all descendant channels. |
 | `filters.customer_cohort` | string | No | `new` \| `returning`. New = customer `ДатаСоздания` >= start of the month preceding `period.from`. Absent = both. |
 | `filters.product_status` | array | No | Lifecycle status: subset of `new` \| `active` \| `phasing_out` \| `excluded` (same as in Stock Report). |
+| `filters.price_type_ids` | array | No | Price types of the sales document (from `/mcp/reports/price_types`). A type closed to the key is refused with 403. |
 | `group_by` | array | No | Grouping dimensions |
 | `measures` | array | No | Measures to calculate |
 | `top` | integer | No | Max rows to return |
@@ -649,7 +678,7 @@ Content-Type: application/json
 ### Supported Values
 
 **group_by:**
-- `warehouse`, `customer`, `product`, `seller`, `sales_channel`, `firm`
+- `warehouse`, `customer`, `product`, `seller`, `sales_channel`, `firm`, `price_type`
 - `day`, `week`, `month` - bucket by document date (ISO date strings `YYYY-MM-DD`)
 - `cohort` - `new` / `returning` customers
 - `product_group`, `customer_group` - parent group of the hierarchical catalog; dropped when
@@ -663,6 +692,8 @@ Content-Type: application/json
 - `customers` - COUNT(DISTINCT customer)
 - `cost`, `profit` (`amount - cost`), `margin` (`profit / amount`, percent) - only for keys with
   `mcp:report:cost`; the gate removes them from the schema otherwise
+- `list_amount`, `discount_amount`, `discount_pct` - only for keys with `mcp:report:prices`,
+  removed the same way
 
 Default: `group_by` = `warehouse`, `customer`; `measures` = `amount`, `qty`.
 
@@ -755,7 +786,7 @@ Content-Type: application/json
 | `filters.product_ids` | array | No | Filter by product GUIDs |
 | `filters.warehouse_ids` | array | No | Filter by warehouse GUIDs |
 | `filters.firm_ids` | array | No | Filter by firm GUIDs (from `/mcp/resolve/firm`). Absent = all firms the key may see — see the firms section above. |
-| `filters.product_status` | array | No | Фильтр по статусу ЖЦ: подмножество `new` \| `active` \| `phasing_out` \| `excluded`. На 1С разворачивается в пред-резолв ссылок по статусу (не условие на `Balance()`). |
+| `filters.product_status` | array | No | Фильтр по статусу ЖЦ: подмножество `new` \| `active` \| `phasing_out` \| `excluded`. Коды — «Product status attributes» выше. |
 | `group_by` | array | No | Grouping dimensions |
 | `measures` | array | No | Measures to calculate |
 | `top` | integer | No | Max rows to return |
@@ -772,9 +803,68 @@ Same shape as Sales Report — `{columns, rows, totals}` plus `date` and `applie
 
 ### Notes
 
-- Items with the `ДляПроизводства` flag (both `Товар` and `Склад`) are excluded on the 1C side **for keys without `mcp:report:cost`**, regardless of filters (a production warehouse id in `warehouse_ids` is then ignored). With `mcp:report:cost` the report also covers materials on production warehouses. 1C decides this from `X-MCP-Scopes`; the same rule applies to `/mcp/reports/availability`.
+- Goods and warehouses flagged `ДляПроизводства` are covered only with production access (see above).
 - Default group_by is both `warehouse` and `product`; default measure is `qty` only.
 - Resource fields map to virtual table balance fields: `qty` → `КоличествоBalance`, `amount` → `СуммаBalance`.
+
+---
+
+## Endpoint: Availability Report
+
+Backs `availability_report` — out-of-stock days over a period, from a daily stock register.
+Gated by `mcp:report:stock`; the gate returns the 1C response as-is.
+
+```
+POST {base_url}/mcp/reports/availability
+Content-Type: application/json
+```
+
+```json
+{
+  "period": {"from": "2026-06-01", "to": "2026-06-30"},
+  "filters": {"product_ids": ["..."], "warehouse_ids": ["..."], "firm_ids": ["..."]},
+  "group_by": ["product", "week"],
+  "measures": ["oos_days", "days", "availability_pct", "avg_qty"],
+  "sort": [{"field": "oos_days", "dir": "desc"}],
+  "top": 100
+}
+```
+
+Argument reference: `availability_report` in `api.md`. Response:
+`{columns, rows, totals, period, days, applied_filters}` — the Sales Report shape plus `days`, the
+number of calendar days in the period. `totals` cover the whole selection, not only the `top` rows.
+
+- `days` is counted by the calendar, not by register rows; `oos_days` = `days` − days in stock;
+  `availability_pct` = (`days` − `oos_days`) / `days`.
+- The selection is the product × warehouse pairs that have register rows in the period. An item
+  never stocked, or at zero for the whole period, therefore does not appear.
+- The report is only as good as the register: a gap in its history reads as out-of-stock days.
+- A database whose daily register has no firm removes `firm_ids` / `firm` through
+  `unsupported.availability_report` in its profile and answers 400 to them.
+
+---
+
+## Endpoint: Product Details
+
+Backs `product_details` — status attributes for a list of products or groups. Gated by
+`mcp:resolve`; the gate returns the 1C response as-is.
+
+```
+POST {base_url}/mcp/reports/product_details
+Content-Type: application/json
+```
+
+```json
+{ "product_ids": ["<uuid|group-uuid>", "..."], "fields": ["status", "markets"] }
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `product_ids` | array | Yes | Products or groups; groups are expanded `IN HIERARCHY`. At most 500 products are returned. |
+| `fields` | array | No | Subset of the fields below; `id` is always returned. Absent = all. |
+
+Response: `{"products": [{id, label, code, group{id,label}, status{code,label}, status_changed_at,
+markets[], eu_certification{code,label}}]}` — codes as in «Product status attributes».
 
 ---
 
@@ -851,16 +941,15 @@ made on the 1C side.
 | Field | Meaning |
 |-------|---------|
 | `profile` | Human-readable database identifier; logging only. |
-| `version` | Version of the profile **structure**, not its contents. Current: `2`. The gate still reads `1` during the migration (see below). A version outside that range is not applied half-way — it is treated as "nothing confirmed". |
+| `version` | Version of the profile **structure**, not its contents. Current: `2`. An unknown version is not applied half-way — it is treated as "nothing confirmed". |
 | `unsupported.<tool>` | Facets to remove from that tool's schema: `params`, `filters`, `group_by`, `measures`. Keys are **gate tool names** (`product_specification`), not 1C report types (`specification`). |
-| `extra.<tool>` | Facets to add: things this database supports that the common schema does not declare — `group_by`, `measures`, `filters`. A silently hidden capability is the same mistake as a promised missing one, only quieter. An `extra` filter is always an **array of UUIDs** (like `customer_ids`); the profile carries only names, and the gate supplies the description if it knows the facet (`extraFacetNotes`), a generic one otherwise. A filter call is checked against the profiled schema: a filter declared nowhere — in the common schema or in `extra` — is rejected by the gate. `extra.filters` was added without raising `version`: an older gate simply ignores the key. |
+| `extra.<tool>` | Facets to add: things this database supports that the common schema does not declare — `group_by`, `measures`, `filters`. A silently hidden capability is the same mistake as a promised missing one, only quieter. An `extra` filter is always an **array of UUIDs** (like `customer_ids`); the profile carries only names, and the gate supplies the description if it knows the facet (`extraFacetNotes`), a generic one otherwise. A filter call is checked against the profiled schema: a filter declared nowhere — in the common schema or in `extra` — is rejected by the gate. |
 | `tools.available` | **Gate tool names** this database implements. Everything else is dropped from `tools/list`, and a call to it is rejected by the gate without reaching 1C. |
-| `tools.unavailable` | Version 1 only (opt-out, deprecated): tools to drop. Removed together with version 1 support. |
 | `resolvers.always_empty` | Entity names whose resolver always returns an empty list here. The tool is **kept** — it works, it just finds nothing — and its description gains a note. |
 
 Both sides must move together: the profile and the 400s in 1C describe the same thing. The
-refusals stay as the last line of defence — the gate may be an older build, or `health` may be
-unreachable — and in that case the call must hit a clear error, not silence.
+refusals stay as the last line of defence — `health` may be unreachable, and then the call
+must hit a clear error, not silence.
 
 Gate behaviour depends on what 1C answered:
 
@@ -873,12 +962,6 @@ Gate behaviour depends on what 1C answered:
 The profile sharpens the tool surface; it is not an access control. Access is held by scopes and
 by the checks inside 1C. A received profile is cached per tenant for 5 minutes
 (`onec.CapabilitiesTTL`).
-
-**Migration from version 1.** Version 1 was opt-out (`tools.unavailable`): every new gate tool
-appeared in every database until someone listed it as unavailable there. The gate reads both
-versions, so it can be deployed before the databases are updated. Once every database returns
-version 2, raise `onec.MinCapabilitiesVersion` to 2 and delete the version 1 branch in
-`Capabilities.ToolAvailable`.
 
 ---
 
@@ -1303,22 +1386,3 @@ Function SalesReport(Request)
     // Return columns, rows, totals
 EndFunction
 ```
-
----
-
-## Configuration Example
-
-The connection to 1C is not configured in YAML. Open `/admin` (Basic auth, credentials from
-`admin.username` / `admin.password` in the config), add a database and fill in the form:
-
-| Field | Example |
-|-------|---------|
-| Слаг | `main` (the gate then serves `/main/mcp`) |
-| Адрес базы | `https://1c.example.com/api` |
-| Пользователь / Пароль | `mcp_user` / `secret` |
-| Таймаут, мс | `8000` |
-| Таймаут отчётов, мс | `45000` |
-| TTL кэша резолвов, сек | `600` |
-| Заголовок тенанта 1С | `X-Tenant` / `main` (optional) |
-
-See "Connection settings" above for what each field does.

@@ -40,10 +40,12 @@
 | `SalesReport` | Отчёт продаж | `mcp:report:sales` |
 | `StockReport` | Отчёт остатков | `mcp:report:stock` |
 | `MoneyReport` | Деньги и расчёты | `mcp:report:money` |
-| `CostReport` | Себестоимость и производство | `mcp:report:cost` |
+| `CostData` | Себестоимость и производство | `mcp:report:cost` |
+| `PricesReport` | Прайсы | `mcp:report:prices` |
 | `AdminEventLog` | Журнал регистрации | `mcp:admin:eventlog` |
 | `AdminData` | Чтение данных для админа | `mcp:admin:data` |
 | `AdminQuery` | Произвольный запрос | `mcp:admin:query` |
+| `ResolveRefs` | Разворот ссылок в имена (для OpsCore) | `mcp:resolve:refs` |
 
 Имена значений — пример; гейту важна только строка OAuth scope, которую 1С отдаёт в `scopes`.
 Какой инструмент каким правом закрыт — `ToolScopes` в `internal/mcp/tools.go` и таблица в README.
@@ -56,12 +58,11 @@
 | Реквизит `Сотрудник` | СправочникСсылка.Сотрудники | Обязательное, `Indexing=Index` |
 | Реквизит `КлючДоступа` | Строка(128), переменной | Plain-секрет; на форме `PasswordMode=True`; `Indexing=Index` |
 | Реквизит `Активен` | Булево | Default = Истина |
+| Реквизит `Анонимно` | Булево | Режим «без имён» для агента аудита, см. «Anonymous mode» в [onec-integration.md](onec-integration.md) |
 | Реквизит `Комментарий` | Строка(500), переменной | Заметки админа |
 | Табличная часть `Скоупы.Скоуп` | ПеречислениеСсылка.MCPScopes | Список разрешённых инструментов |
 
 ### HTTPService `MCP` — URL-шаблон `/auth/verify`
-
-В существующем сервисе `MCP` добавить:
 
 | Что | Значение |
 |---|---|
@@ -97,15 +98,14 @@
 - `scopes` пересекаются с правами цепочки: урезанные в 1С права урезаются при ближайшем refresh;
   добавленные приходят только с новым входом. Пустое пересечение — тоже отзыв.
 - 404 **без** тела `{error, message}` (шаблон не опубликован) — база проверку не умеет, refresh
-  идёт без неё, как до появления эндпойнта; в лог пишется `oauth.token.status_unsupported`.
+  идёт без неё; в лог пишется `oauth.token.status_unsupported`.
   Структурированный 404 от самой 1С считается сбоем, а не «проверки нет».
 - Сетевая ошибка, 5xx, структурированный 404 — гейт отвечает клиенту `503 server_error` с
   `Retry-After: 30` и refresh-токен **не** расходует: после восстановления 1С клиент обновится
   тем же токеном.
 
-Код `AuthVerify` (`CommonModule.MCP` + handler в HTTPService) уже в репозитории 1С — после
-создания структуры он сразу заработает. `AuthStatus` и `key_version` реализуются на стороне 1С
-отдельно; пока их нет, гейт работает как раньше, но отзыв доступа не достаёт до уже выданных сессий.
+`/auth/status` и `key_version` необязательны, но без них отзыв доступа и перевыпуск ключа не
+достают до уже выданных сессий. Полный контракт обоих эндпойнтов — [onec-integration.md](onec-integration.md).
 
 ---
 
@@ -252,9 +252,8 @@ CONFIG_PATH=/etc/conf/onec-mcp.yml /opt/onec-mcp/onec-mcp
 гаснут на ближайшем refresh, если 1С отдаёт `key_version` в `/auth/verify` и `/auth/status`;
 без `key_version` они живут дальше — отзывать их вручную, как выше.
 
-Цепочки, начатые до появления `key_version` (или пока 1С её не отдавала), запоминают метку на
-первом refresh. Если ключ перевыпустили раньше этого refresh, такая цепочка перевыпуска не
-заметит — её отзывают вручную.
+Сессия, при входе в которую 1С метку не отдала, запоминает её на первом refresh, где она пришла;
+перевыпуск ключа до этого момента такая сессия не заметит — её отзывают вручную.
 
 ---
 
@@ -305,10 +304,13 @@ journalctl -u onec-mcp | grep -E 'msg=(oauth\.|mcp\.tool\.)' | grep 'sub=<UUID �
 | `oauth.token.account_revoked` | Refresh отклонён: учётка отключена, ключ перевыпущен или не осталось прав | `tenant`, `sub`, `reason` (`inactive`/`key_rotated`/`no_scopes`), `revoked` |
 | `oauth.token.status_unavailable` | `/mcp/auth/status` не ответил, refresh отложен (503) | `tenant`, `sub`, `error` |
 | `oauth.token.status_unsupported` | В базе нет `/mcp/auth/status` (голый 404), refresh без проверки | `tenant`, `sub` |
+| `oauth.token.replay_detected` | Повторно предъявлен потраченный refresh, цепочка отозвана | `tenant`, `sub`, `client_id`, `remote`, `revoked` |
 | `oauth.token.refused` | 401 на /{slug}/mcp | `tenant`, `reason` (`no_bearer`/`not_found`/`audience_mismatch`), `remote` |
-| `oauth.scope.denied` | Tool вне скоупа токена | `tenant`, `tool`, `required`, `sub`, `have` |
+| `oauth.scope.denied` | Инструмент или мера вне скоупа токена | `tenant`, `tool`, `required`, `sub`, `have` или `measures` |
 | `mcp.tool.list` | Запрос списка инструментов | `tenant`, `sub`, `client_id`, `count` |
 | `mcp.tool.call` | Любой вызов tools/call | `tenant`, `sub`, `client_id`, `tool`, `ok`, `duration_ms`, `reason?` |
+| `mcp.query.audit` | Вызов `query`, с полным текстом запроса | `tenant`, `sub`, `client_id`, `query`, `params`, `limit`, … (см. [api.md](api.md)) |
+| `refs.resolve` / `refs.resolve.refused` | Разворот UUID в имена для OpsCore / отказ | `tenant`, `sub`, `items`, `found` / `reason` |
 
 ### Rate-limit
 
@@ -317,6 +319,12 @@ journalctl -u onec-mcp | grep -E 'msg=(oauth\.|mcp\.tool\.)' | grep 'sub=<UUID �
 - `/{slug}/oauth/authorize` GET и POST — 10/мин (POST защищает от перебора ключей; GET неаутентифицирован и ходит в общую SQLite, поэтому тоже лимитируется)
 - `/{slug}/oauth/register` — 30/мин
 - `/{slug}/oauth/token` — 120/мин
+- `/{slug}/refs/resolve` — 60/мин
+
+IP клиента берётся из `X-Real-IP`, и только если запрос пришёл с loopback (`127.0.0.1` / `::1`);
+иначе — адрес TCP-пира. Поэтому прокси должен стоять на том же хосте и сам выставлять `X-Real-IP`
+(см. [deploy.md](deploy.md)), иначе все клиенты попадут под один общий лимит.
+`X-Forwarded-For` и `True-Client-IP` не учитываются.
 
 При превышении — 429 + `Retry-After`. Настраивается через `oauth.rate_limit.*`. `0` отключает лимит.
 
@@ -350,7 +358,7 @@ journalctl -u onec-mcp | grep -E 'msg=(oauth\.|mcp\.tool\.)' | grep 'sub=<UUID �
 | «Invalid access key» в форме | `Активен` в `MCP_Accounts`, точное совпадение ключа, не истёк ли `Account.DeletionMark` |
 | `tools/list` пустой | Скоупы у пользователя в табличной части. Без скоупов → LLM ничего не видит. |
 | `permission denied: tool X requires scope Y` | Добавить нужное значение в `Скоупы` и переподключить коннектор: права фиксируются при входе, refresh их только сужает |
-| 401 на /{slug}/mcp с `reason=not_found` сразу после подключения | Токен другой базы (URL коннектора с чужим слагом) или выпущен до перехода на мультибазовость. Проверить слаг; пере-логин решает. |
+| 401 на /{slug}/mcp с `reason=not_found` сразу после подключения | Токен другой базы (URL коннектора с чужим слагом). Проверить слаг; пере-логин решает. |
 | 401 на /{slug}/mcp с `reason=audience_mismatch` | Токен своей базы, но для другого `resource` — обычно после смены `oauth.public_url`. Пере-логин решает. |
 | Пользователя выкинуло, в логе `oauth.token.account_revoked` | Учётка снята с `Активен`, ключ перевыпущен (`key_rotated`) или у неё не осталось прав. Ожидаемо после отзыва. |
 | Клиент не обновляет токен, 503 на `/oauth/token` | `oauth.token.status_unavailable`: 1С не отвечает на `/mcp/auth/status`. Токен не потерян — обновится, когда 1С поднимется. |
@@ -375,19 +383,9 @@ rm /var/lib/onec-mcp/onec-mcp.db
 
 ---
 
-## Совместимость
+## Режимы аутентификации
 
 - Если `oauth.enabled = false` — гейт работает по статической схеме: статический токен базы (задаётся в `/admin`) на `/{slug}/mcp`, никаких OAuth-endpoint-ов. Удобно для локальной разработки и для тестов через `curl`.
 - Когда `oauth.enabled = true`, статический Bearer на `/{slug}/mcp` **отключается** автоматически — нельзя случайно оставить два пути аутентификации.
 - База без OAuth и без статического токена **не получает MCP-маршрута вовсе**: открытый `/mcp` хуже отсутствующего.
 - REST-эндпоинты (`/{slug}/resolve/*`, `/{slug}/reports/*`) защищены отдельным токеном API базы и НЕ зависят от OAuth — их аудитория это серверная интеграция, а не LLM-клиенты.
-
-### Переход с одиночной базы
-
-Переход **ломает существующие коннекторы**, и это осознанное решение:
-
-- URL сменился с `/mcp` на `/{slug}/mcp`, значит сменился и audience токенов.
-- Миграция дописывает в SQLite колонку `tenant`; строки, созданные до неё, получают пустой `tenant` и больше ни с чем не совпадают. Выпущенные ранее токены и DCR-регистрации становятся невалидными.
-- Настройки 1С переехали из YAML в БД: старый блок `onec:` в конфиге игнорируется, базу надо завести заново в `/admin`.
-
-Что делать: поднять новый конфиг, затем попросить пользователей удалить старый коннектор и добавить новый — с URL, содержащим слаг, и тем же ключом MCP. Ключи в 1С (`MCP_Accounts`) остаются валидными, их менять не нужно.

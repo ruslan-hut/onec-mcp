@@ -112,31 +112,20 @@ func TestCapabilitiesAbsentProfileConfirmsNothing(t *testing.T) {
 
 // Незнакомую версию не применяем наполовину — и не показываем по ней всё подряд.
 func TestCapabilitiesVersionMismatch(t *testing.T) {
-	client, _ := capsServer(t,
-		`{"status":"ok","capabilities":{"profile":"upp-1.3","version":99,"tools":{"available":["stock_balance"]}}}`)
+	for _, version := range []string{"1", "99"} {
+		t.Run("version "+version, func(t *testing.T) {
+			client, _ := capsServer(t,
+				`{"status":"ok","capabilities":{"profile":"upp-1.3","version":`+version+`,"tools":{"available":["stock_balance"]}}}`)
 
-	caps := client.Capabilities(context.Background())
-	if caps == nil {
-		t.Fatal("expected an empty profile for version 99, got nil")
-	}
+			caps := client.Capabilities(context.Background())
+			if caps == nil {
+				t.Fatal("expected an empty profile, got nil")
+			}
 
-	if caps.ToolAvailable("stock_balance") {
-		t.Error("a profile of an unknown version was partially applied")
-	}
-}
-
-// Переходный период: профиль версии 1 ещё читается.
-func TestCapabilitiesLegacyVersion1(t *testing.T) {
-	client, _ := capsServer(t,
-		`{"status":"ok","capabilities":{"version":1,"tools":{"unavailable":["goods_in_transit"]}}}`)
-
-	caps := client.Capabilities(context.Background())
-	if caps == nil || caps.Version != 1 {
-		t.Fatalf("version 1 profile not accepted: %+v", caps)
-	}
-
-	if !caps.ToolAvailable("stock_balance") || caps.ToolAvailable("goods_in_transit") {
-		t.Error("version 1 profile applied incorrectly")
+			if caps.ToolAvailable("stock_balance") {
+				t.Error("a profile of an unknown version was partially applied")
+			}
+		})
 	}
 }
 

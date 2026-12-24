@@ -297,23 +297,6 @@ func TestApplyProfileEmptyHidesEverything(t *testing.T) {
 	}
 }
 
-// Переходный период: профиль версии 1 перечисляет скрытое, и всё остальное остаётся видимым.
-func TestApplyProfileLegacyVersion1(t *testing.T) {
-	profile := `{"version": 1, "tools": {"unavailable": ["goods_in_transit"]}}`
-
-	tools := applyProfile(GetTools(), capsFromJSON(t, profile))
-
-	if len(tools) != len(GetTools())-1 {
-		t.Errorf("version 1 profile: expected exactly 1 tool dropped, got %d of %d", len(tools), len(GetTools()))
-	}
-
-	for _, tool := range tools {
-		if tool.Name == ToolGoodsInTransit {
-			t.Error("goods_in_transit is unavailable in the version 1 profile but still listed")
-		}
-	}
-}
-
 // Резолвер, который всегда пуст, остаётся в списке: он работает, просто ничего не находит.
 // Убрать его совсем — значит потерять инструмент из виду, когда база заполнит признак.
 func TestApplyProfileMarksAlwaysEmptyResolver(t *testing.T) {

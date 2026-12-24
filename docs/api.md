@@ -585,10 +585,10 @@ Get available tools and their JSON schemas.
 >    required scope is granted. So `event_log`, `object_history` and `find_document` appear only
 >    for tokens carrying `mcp:admin:eventlog`, the data tools (`document_card`,
 >    `register_records`, `catalog_item`, `jobs_status`) only for `mcp:admin:data`, `query` only
-   for `mcp:admin:query`. Without
->    `mcp:report:cost` the cost-valued measures are also stripped from the schemas:
+>    for `mcp:admin:query`. Without `mcp:report:cost` the cost-valued measures are also stripped from the schemas:
 >    `sales_report` `cost` / `profit` / `margin`, `stock_balance` `amount`, `goods_in_transit`
->    `amount` / `amount_in_currency`. With the static MCP token there is no scope filtering.
+>    `amount` / `amount_in_currency`; without `mcp:report:prices` — `sales_report` `list_amount` /
+>    `discount_amount` / `discount_pct`. With the static MCP token there is no scope filtering.
 > 2. **By the database's capabilities profile** (published by 1C in `GET /mcp/health`, see
 >    `onec-integration.md`): only tools the database lists in `tools.available` are returned, and
 >    their schemas are edited to what the database supports — unsupported params, filters,
@@ -683,15 +683,15 @@ The MCP forms of the REST resolvers above.
 
 Responses:
 
-- `resolve_customer` — `{"candidates":[{"id","label","phone","city","archived"}]}`;
+- `resolve_customer` — `{"candidates":[{"id","label","phone","city","archived","price_type"}]}`;
 - `resolve_warehouse` — `{"candidates":[{"id","label","code","archived","for_production"}]}`;
   production warehouses are returned only to keys with production access (see Production Tools);
 - `resolve_product` — `{"candidates":[{"id","label","code","unit","archived","is_group", …}]}`
   plus lifecycle fields: `status` `{code,label}` (`new`/`active`/`phasing_out`/`excluded`),
   `status_changed_at` (date), `markets` (subset of `UA`/`EU`/`OTHER`), `eu_certification`
   `{code,label}` (`certified`/`in_process`/`not_required`). They let a report separate an expected
-  sales drop (product phased out / withdrawn from a market) from an anomaly; see
-  `category-watchdog-contract.md`;
+  sales drop (product phased out / withdrawn from a market) from an anomaly. Codes:
+  `onec-integration.md`, «Product status attributes»;
 - `resolve_sales_channel` — `{"candidates":[{"id","label","archived"}]}`. The catalog is
   hierarchical: parent nodes (`B2B`, `B2C`) and their children both come back; a parent UUID in
   `sales_report.filters.sales_channel_ids` aggregates over all descendants.
@@ -724,8 +724,9 @@ Sales from the «РеализацияТоваров» register for a period. The
 | `filters.sales_channel_ids` | array | No | Sales channel UUIDs (from `resolve_sales_channel`); leaf or parent node — IN HIERARCHY. |
 | `filters.customer_cohort` | string | No | `new` or `returning`. new = customer created within the calendar month preceding the period start. Omit for both. |
 | `filters.product_status` | array | No | Lifecycle status: `new`, `active`, `phasing_out`, `excluded`. |
-| `group_by` | array | No | `warehouse`, `customer`, `product`, `seller`, `sales_channel`, `firm`, `day`, `week`, `month`, `cohort`, `product_group`, `customer_group` (default: `warehouse`, `customer`). day/week/month return ISO date strings; a leaf combined with its group (`customer`+`customer_group`, `product`+`product_group`) drops the redundant `*_group`. |
-| `measures` | array | No | `amount`, `qty`, `receipts` (distinct documents), `avg_check` (amount / receipts), `customers` (distinct customers); with `mcp:report:cost` also `cost`, `profit` (amount − cost), `margin` (profit / amount, %). Default: `amount`, `qty`. |
+| `filters.price_type_ids` | array | No | Price types of the sales document (from `resolve_price_type`). |
+| `group_by` | array | No | `warehouse`, `customer`, `product`, `seller`, `sales_channel`, `firm`, `price_type`, `day`, `week`, `month`, `cohort`, `product_group`, `customer_group` (default: `warehouse`, `customer`). day/week/month return ISO date strings; a leaf combined with its group (`customer`+`customer_group`, `product`+`product_group`) drops the redundant `*_group`. |
+| `measures` | array | No | `amount`, `qty`, `receipts` (distinct documents), `avg_check` (amount / receipts), `customers` (distinct customers); with `mcp:report:cost` also `cost`, `profit` (amount − cost), `margin` (profit / amount, %); with `mcp:report:prices` also `list_amount`, `discount_amount`, `discount_pct` ([details](#sales_report--list-price-measures)). Default: `amount`, `qty`. |
 | `top` | integer | No | Limit rows (max `limits.max_rows`). |
 | `sort` | array | No | `[{field, dir}]`. |
 
@@ -769,7 +770,7 @@ Stock balance from the «ОстаткиТоваров» register as of a date. T
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
 | `date` | string | No | Balance date (YYYY-MM-DD). Defaults to current moment. |
-| `filters.product_ids` | array | No | Product UUIDs (from `resolve_product`; with `mcp:report:cost` also `resolve_material`); leaf or group — IN HIERARCHY. |
+| `filters.product_ids` | array | No | Product UUIDs (from `resolve_product`; with production access also `resolve_material`); leaf or group — IN HIERARCHY. |
 | `filters.warehouse_ids` | array | No | Warehouse UUIDs. A production warehouse is accepted only with production access; if none of the ids resolves the call fails with 400. |
 | `filters.firm_ids` | array | No | Firm (legal entity) UUIDs from `resolve_firm`. Omit = all firms the key may see. |
 | `filters.product_status` | array | No | Lifecycle status: `new`, `active`, `phasing_out`, `excluded` — e.g. `["excluded"]` for frozen stock on withdrawn SKUs. |
@@ -864,8 +865,8 @@ firm and the rules above are a no-op.
 Five report tools gated by the **`mcp:report:money`** scope (they expose money figures). Like other
 report tools, the result `content[].text` is the standard report envelope — `{columns, rows, totals}`,
 same shape as `sales_report` / `stock_balance`. Amounts are in the base currency, except
-`purchases_report` (document currency) and `cash_balance` (each cash desk's own currency — see its
-note). For all of them, `sort.field` must be one of the selected `group_by` dimensions or `measures`.
+`cash_balance` (each cash desk's own currency — see its note) and `purchases_report.amount_currency`
+(document currency). For all of them, `sort.field` must be one of the selected `group_by` dimensions or `measures`.
 
 The three resolvers that feed them — `resolve_cash`, `resolve_cost_article`, `resolve_operation` —
 are used only by the money reports and are therefore gated by the same **`mcp:report:money`**
@@ -919,7 +920,7 @@ currency only (the register's duplicate management-accounting-currency row is ex
 | `filters.cost_article_ids` | array | No | Cost article UUIDs (from `resolve_cost_article`); filters the `analytics` dimension via IN HIERARCHY. Combined with `customer_ids` via OR. |
 | `filters.customer_ids` | array | No | Counterparty UUIDs (from `resolve_customer`); filters the `analytics` dimension. Combined with `cost_article_ids` via OR. |
 | `filters.firm_ids` | array | No | Firm (legal entity) UUIDs from `resolve_firm`. Omit = all firms the key may see. |
-| `group_by` | array | No | `account`, `operation`, `analytics`, `firm`, `day`, `week`, `month` (default: `operation`). `analytics` is composite, returned as `{id,label,kind}`; day/week/month return ISO date strings. |
+| `group_by` | array | No | `account`, `operation`, `analytics`, `firm`, `day`, `week`, `month`, `document` (default: `operation`). `analytics` is composite, returned as `{id,label,kind}`; `document` is the document that made the movement, returned as `{id,label,type,number,date,comment}`; day/week/month return ISO date strings. |
 | `measures` | array | No | `inflow` (gross in), `outflow` (gross out, positive), `net` (= inflow − outflow). Default: all three. |
 | `top` | integer | No | Limit rows. |
 | `sort` | array | No | `[{field, dir}]`. |
@@ -989,7 +990,7 @@ The flag is read from `ВПути` **or** `Статус.Предваритель
 | `top` | integer | No | Limit rows. |
 | `sort` | array | No | `[{field, dir}]`. |
 
-Without `mcp:report:cost` the report covers goods for sale only — purchases of raw materials
+Without production access the report covers goods for sale only — purchases of raw materials
 (номенклатура с пометкой `ДляПроизводства`) are excluded from both rows and totals, exactly as in
 `stock_balance`.
 
@@ -1099,6 +1100,9 @@ category, calculation, base_price_type, markup_percent, is_active, last_set_at}]
 (default true), `sort` (default date asc), `top` (max 5000), `offset`. One row per register record:
 `product, price_type, date, price, currency, prev_price, change_abs, change_pct, is_opening,
 document`. Opening rows are added only for product × type pairs that changed in the period.
+A price of exactly 0, 0.01 or 0.1 is a placeholder (`is_placeholder`, `prev_is_placeholder`): when
+either side is one, `change_abs` / `change_pct` are `null`. Sorting by them puts rows without a
+change last in either direction.
 
 ### `sales_report` — list-price measures
 
@@ -1118,7 +1122,7 @@ Ten tools gated by the **`mcp:report:cost`** scope — the same permission that 
 cost-valued measures of other tools: `cost` / `profit` / `margin` of `sales_report`, `amount` of
 `stock_balance`, `amount` / `amount_in_currency` of `goods_in_transit`. A bill of materials is the product's
 recipe and the production reports expose the cost of raw material in every item, so they carry
-the same sensitivity as purchase prices; no separate scope was introduced.
+the same sensitivity as purchase prices.
 
 The production side of the shared tools is opened by **production access**, not by a scope: 1C
 grants it to a key whose employee (`MCP_Accounts.Сотрудник` → `Пользователи` with login allowed →
@@ -1144,10 +1148,8 @@ labour or overhead in production — the cost of output is materials only.
 ### `resolve_material`
 
 Search raw materials and components by name or article — the counterpart of `resolve_product`.
-Both read the same 1C item catalog and split it by the `ДляПроизводства` flag, so the two result
-sets never overlap: what `resolve_material` returns, `resolve_product` will never find, and vice
-versa. Without it a material UUID could only be harvested from the output of some other
-composition report.
+Both read the same 1C item catalog, split by the `ДляПроизводства` flag: `resolve_material` returns
+only flagged items, `resolve_product` returns them only to keys with production access.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|

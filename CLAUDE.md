@@ -161,9 +161,8 @@ The profile is authored in 1C on purpose: the differences come from its accounti
 a list kept here would go stale silently. It is cached per tenant for `onec.CapabilitiesTTL`.
 A `health` without a profile or with an unknown version confirms nothing — no tools. An
 unreachable 1C keeps the last received profile; with none received yet the profile is unknown
-(`nil`) and the list is not narrowed. Version 1 (opt-out, `tools.unavailable`) is still read
-during the migration — see `onec.MinCapabilitiesVersion`. The profile sharpens the tool
-surface; it is **not** access control, which stays with scopes and the checks inside 1C.
+(`nil`) and the list is not narrowed. The profile sharpens the tool surface; it is **not**
+access control, which stays with scopes and the checks inside 1C.
 
 Adding a tool means: a constant, a `ToolScopes` entry (a tool missing from the map is rejected as
 unknown), a definition in `GetTools`, a `case` in the dispatch, and the matching branch in the 1C
