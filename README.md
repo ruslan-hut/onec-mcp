@@ -187,6 +187,7 @@ capabilities profile (`tools.available` in `GET /mcp/health`).
 | `customer_summary` | `mcp:report:sales` | Summary card for a single customer |
 | `returns_report` | `mcp:report:sales` | Customer returns: what, from whom, to which warehouse, why |
 | `stock_balance` | `mcp:report:stock` | Stock balance as of a date (`amount` only with `mcp:report:cost`) |
+| `stock_turnover` | `mcp:report:stock` | Goods receipts and issues over a period by warehouse, product, document type or document (amounts only with `mcp:report:cost`) |
 | `availability_report` | `mcp:report:stock` | Out-of-stock days and availability % over a period |
 | `goods_in_transit` | `mcp:report:stock` | Stock on its way: what, where to, from whom and when it is expected (amounts only with `mcp:report:cost`) |
 | `stock_reserves` | `mcp:report:stock` | Reserved stock by customer and reserving document |
@@ -244,7 +245,8 @@ of the config; who actually receives a scope is still decided by the account in 
 
 The `mcp:report:cost` scope works on two levels: it unlocks the
 cost-bearing measures (`CostMeasures` in `internal/mcp/tools.go`) — `cost`,
-`profit`, `margin` in `sales_report`, `amount` in `stock_balance`, `amount` and
+`profit`, `margin` in `sales_report`, `amount` in `stock_balance`,
+`amount_in` / `amount_out` / `amount_net` in `stock_turnover`, `amount` and
 `amount_in_currency` in `goods_in_transit` — which are stripped from the schemas
 without it, and adds cost/profit/margin to the `customer_summary` totals;
 and it gates the production tools (`resolve_material`, `product_specification`,

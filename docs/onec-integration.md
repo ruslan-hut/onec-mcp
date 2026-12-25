@@ -24,6 +24,7 @@ behind the endpoint; 1C re-checks it from the `X-MCP-Scopes` header.
 | `POST /mcp/reports/customer_summary` | One customer's summary | `mcp:report:sales` |
 | `POST /mcp/reports/returns` | Customer returns over a period | `mcp:report:sales` |
 | `POST /mcp/reports/stock` | Stock balance report | `mcp:report:stock` |
+| `POST /mcp/reports/stock_turnover` | Goods turnover over a period (ОстаткиТоваров movements) | `mcp:report:stock` |
 | `POST /mcp/reports/availability` | Availability (out-of-stock days) report | `mcp:report:stock` |
 | `POST /mcp/reports/goods_in_transit` | Goods in transit balance (ОстаткиТоваровВПути) | `mcp:report:stock` |
 | `POST /mcp/reports/reserves` | Stock reserves detail (РезервыТоваров) | `mcp:report:stock` |

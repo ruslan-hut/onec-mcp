@@ -522,6 +522,17 @@ func (c *Client) Purchases(ctx context.Context, req *PurchasesRequest) (*Purchas
 	return &resp, nil
 }
 
+// StockTurnover — обороты товаров за период (регистр ОстаткиТоваров). Ответ пробрасывается
+// как есть: состав колонок задаёт 1С.
+func (c *Client) StockTurnover(ctx context.Context, req *StockTurnoverRequest) (json.RawMessage, error) {
+	var resp json.RawMessage
+	if err := c.doRequest(ctx, http.MethodPost, "/mcp/reports/stock_turnover", req, &resp); err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
 // GoodsInTransit — остатки товаров в пути (регистр ОстаткиТоваровВПути). Тело ответа
 // пробрасывается как есть: состав колонок задаёт 1С, гейту декомпозиция не нужна.
 func (c *Client) GoodsInTransit(ctx context.Context, req *GoodsInTransitRequest) (json.RawMessage, error) {

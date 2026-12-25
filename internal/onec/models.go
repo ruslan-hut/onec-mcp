@@ -619,6 +619,34 @@ type PurchasesResponse struct {
 	ReportEcho
 }
 
+// StockTurnoverFilters — отборы отчёта по оборотам товаров.
+type StockTurnoverFilters struct {
+	ProductIDs   []string `json:"product_ids,omitempty"`
+	WarehouseIDs []string `json:"warehouse_ids,omitempty"`
+	FirmIDs      []string `json:"firm_ids,omitempty"`
+}
+
+// UnmarshalJSON принимает и объект, и строку с JSON внутри.
+func (f *StockTurnoverFilters) UnmarshalJSON(data []byte) error {
+	type alias StockTurnoverFilters
+	var a alias
+	if err := unmarshalObjectOrString(data, &a); err != nil {
+		return err
+	}
+	*f = StockTurnoverFilters(a)
+	return nil
+}
+
+// StockTurnoverRequest — тело POST /mcp/reports/stock_turnover.
+type StockTurnoverRequest struct {
+	Period   Period               `json:"period"`
+	Filters  StockTurnoverFilters `json:"filters,omitempty"`
+	GroupBy  []string             `json:"group_by,omitempty"`
+	Measures []string             `json:"measures,omitempty"`
+	Top      int                  `json:"top,omitempty"`
+	Sort     []SortSpec           `json:"sort,omitempty"`
+}
+
 // GoodsInTransitFilters — отборы отчёта по товарам в пути. Поставщик берётся из
 // документа-регистратора (сам регистр контрагента не хранит), поэтому отбор по нему
 // возможен только вместе с чтением записей регистра — как это и сделано на стороне 1С.

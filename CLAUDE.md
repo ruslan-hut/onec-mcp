@@ -122,7 +122,7 @@ Tools live in `internal/mcp/tools.go` (definitions + `ToolScopes`); the dispatch
 in `handleToolsCall`. They come in families, each closed by one scope:
 - resolvers (`resolve_customer`, `resolve_warehouse`, `resolve_product`, `resolve_sales_channel`, `resolve_firm`, `product_details`) — `mcp:resolve`
 - sales (`sales_report`, `top_products`, `customer_summary`, `returns_report`) — `mcp:report:sales`
-- stock (`stock_balance`, `availability_report`, `goods_in_transit`, `stock_reserves`) — `mcp:report:stock`
+- stock (`stock_balance`, `stock_turnover`, `availability_report`, `goods_in_transit`, `stock_reserves`) — `mcp:report:stock`
 - money (`resolve_cash`, `resolve_cost_article`, `resolve_operation`, `cash_*`, `receivables_balance`, `payables_balance`, `purchases_report`) — `mcp:report:money`
 - production (`resolve_material`, `product_specification`, `specification_*`, `production_*`) — `mcp:report:cost`
 - prices (`resolve_price_type`, `price_list`, `price_history`) — `mcp:report:prices`; purchase and cost price types additionally need `mcp:report:cost`, decided by 1C from the price type category
@@ -131,7 +131,7 @@ in `handleToolsCall`. They come in families, each closed by one scope:
 - admin: query (`query`, arbitrary read-only 1C query, 120 s timeout, `mcp.query.audit` log line with the full text) — `mcp:admin:query`, not part of `mcp:admin:data`
 
 `mcp:report:cost` is not only a tool-level gate: it strips the `CostMeasures` (`sales_report`
-cost/profit/margin, `stock_balance.amount`, `goods_in_transit` amounts) from other families'
+cost/profit/margin, `stock_balance.amount`, `stock_turnover` and `goods_in_transit` amounts) from other families'
 schemas.
 
 The production contour (`ДляПроизводства`: raw-material suppliers, production warehouses,

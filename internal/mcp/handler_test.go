@@ -409,6 +409,7 @@ func TestCostMeasuresIn(t *testing.T) {
 		// именно поэтому список закрытых мер привязан к инструменту.
 		{"stock amount is cost", ToolStockBalance, map[string]any{"measures": []any{"qty", "amount"}}, 1},
 		{"stock qty is open", ToolStockBalance, map[string]any{"measures": []any{"qty", "min_qty"}}, 0},
+		{"turnover amounts are cost", ToolStockTurnover, map[string]any{"measures": []any{"qty_in", "amount_in", "amount_out", "amount_net"}}, 3},
 		{"transit both amounts", ToolGoodsInTransit, map[string]any{"measures": []any{"amount", "amount_in_currency"}}, 2},
 		// закупки закрыты money-правом, и их amount правом на себестоимость не режется
 		{"purchases amount is open", ToolPurchasesReport, map[string]any{"measures": []any{"amount"}}, 0},
@@ -466,6 +467,8 @@ func TestStripCostMeasures(t *testing.T) {
 		{ToolSalesReport, "amount", true}, // выручка остаётся
 		{ToolStockBalance, "amount", false},
 		{ToolStockBalance, "qty", true},
+		{ToolStockTurnover, "amount_net", false},
+		{ToolStockTurnover, "qty_net", true},
 		{ToolGoodsInTransit, "amount", false},
 		{ToolGoodsInTransit, "amount_in_currency", false},
 		{ToolGoodsInTransit, "qty", true},
@@ -538,6 +541,9 @@ func TestFirmFilterReachesOneC(t *testing.T) {
 			"period": map[string]any{"from": "2026-01-01", "to": "2026-01-31"},
 		}},
 		{ToolCashBalance, "/mcp/reports/cash_balance", map[string]any{}},
+		{ToolStockTurnover, "/mcp/reports/stock_turnover", map[string]any{
+			"period": map[string]any{"from": "2026-01-01", "to": "2026-01-31"},
+		}},
 		{ToolCashFlow, "/mcp/reports/cash_flow", map[string]any{
 			"period": map[string]any{"from": "2026-01-01", "to": "2026-01-31"},
 		}},
@@ -629,6 +635,30 @@ func TestStockReservesRequest(t *testing.T) {
 
 	if filters["expires_before"] != "2026-09-07" {
 		t.Errorf("expires_before = %v, want 2026-09-07", filters["expires_before"])
+	}
+}
+
+// Период и разрезы оборотов доходят до 1С как есть.
+func TestStockTurnoverRequest(t *testing.T) {
+	h, fake := newTestHandler(t)
+
+	callTool(t, h, ToolStockTurnover, map[string]any{
+		"period":   map[string]any{"from": "2026-01-01", "to": "2026-01-31"},
+		"group_by": []string{"warehouse", "product", "doc_type", "document"},
+		"measures": []string{"qty_in", "qty_out"},
+	})
+
+	got := fake.recorded(t, 0)
+
+	period, _ := got.body["period"].(map[string]any)
+	if period["from"] != "2026-01-01" || period["to"] != "2026-01-31" {
+		t.Errorf("period = %v", got.body["period"])
+	}
+	if groups, _ := got.body["group_by"].([]any); len(groups) != 4 || groups[2] != "doc_type" {
+		t.Errorf("group_by = %v", got.body["group_by"])
+	}
+	if measures, _ := got.body["measures"].([]any); len(measures) != 2 {
+		t.Errorf("measures = %v", got.body["measures"])
 	}
 }
 

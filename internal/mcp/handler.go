@@ -301,6 +301,8 @@ func (h *Handler) handleToolsCall(r *http.Request, req Request) *Response {
 		result, err = h.callSalesReport(r, params.Arguments)
 	case ToolStockBalance:
 		result, err = h.callStockBalance(r, params.Arguments)
+	case ToolStockTurnover:
+		result, err = h.callStockTurnover(r, params.Arguments)
 	case ToolAvailabilityReport:
 		result, err = h.callAvailabilityReport(r, params.Arguments)
 	case ToolProductDetails:
@@ -828,6 +830,42 @@ func (h *Handler) callPurchasesReport(r *http.Request, args any) (*CallToolResul
 
 	return &CallToolResult{
 		Content: []ContentBlock{TextContent(string(data))},
+	}, nil
+}
+
+type stockTurnoverArgs struct {
+	Period   onec.Period               `json:"period"`
+	Filters  onec.StockTurnoverFilters `json:"filters"`
+	GroupBy  []string                  `json:"group_by"`
+	Measures []string                  `json:"measures"`
+	Top      flexInt                   `json:"top"`
+	Sort     []onec.SortSpec           `json:"sort"`
+}
+
+// callStockTurnover — обороты товаров за период. Ответ 1С пробрасывается сырым: состав
+// колонок задаёт 1С.
+func (h *Handler) callStockTurnover(r *http.Request, args any) (*CallToolResult, error) {
+	var a stockTurnoverArgs
+	if err := mapToStruct(args, &a); err != nil {
+		return nil, err
+	}
+
+	req := &onec.StockTurnoverRequest{
+		Period:   a.Period,
+		Filters:  a.Filters,
+		GroupBy:  a.GroupBy,
+		Measures: a.Measures,
+		Top:      h.clampTop(a.Top),
+		Sort:     a.Sort,
+	}
+
+	resp, err := h.onecClient.StockTurnover(r.Context(), req)
+	if err != nil {
+		return nil, err
+	}
+
+	return &CallToolResult{
+		Content: []ContentBlock{TextContent(string(resp))},
 	}, nil
 }
 

@@ -8,6 +8,7 @@ const (
 	ToolProductDetails      = "product_details"
 	ToolSalesReport         = "sales_report"
 	ToolStockBalance        = "stock_balance"
+	ToolStockTurnover       = "stock_turnover"
 	ToolAvailabilityReport  = "availability_report"
 	ToolTopProducts         = "top_products"
 	ToolCustomerSummary     = "customer_summary"
@@ -144,6 +145,8 @@ var CostMeasures = map[string][]string{
 	// stock_balance.amount — СуммаBalance регистра остатков, то есть себестоимость партий
 	// (ЦенаПартии × Количество): amount/qty даёт закупочную цену за единицу.
 	ToolStockBalance: {"amount"},
+	// Обороты того же регистра: суммы движений — та же себестоимость партий.
+	ToolStockTurnover: {"amount_in", "amount_out", "amount_net"},
 	// Товары в пути: обе суммы — стоимость поставки от поставщика, та же закупочная цена.
 	// Без этого её читали бы отсюда в обход закрытого stock_balance.amount.
 	ToolGoodsInTransit: {"amount", "amount_in_currency"},
@@ -197,6 +200,7 @@ var ToolScopes = map[string]string{
 	ToolProductDetails:     "mcp:resolve",
 	ToolSalesReport:        "mcp:report:sales",
 	ToolStockBalance:       "mcp:report:stock",
+	ToolStockTurnover:      "mcp:report:stock",
 	ToolAvailabilityReport: "mcp:report:stock",
 	// Товары в пути — те же остатки, только в отдельном регистре: право как у stock_balance.
 	ToolGoodsInTransit: "mcp:report:stock",
@@ -1150,6 +1154,72 @@ func GetTools() []Tool {
 					"sort": map[string]any{
 						"type":        "array",
 						"description": "Sort order",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"field": map[string]any{"type": "string"},
+								"dir":   map[string]any{"type": "string", "enum": []string{"asc", "desc"}},
+							},
+						},
+					},
+				},
+				"required": []string{"period"},
+			},
+		},
+		{
+			Name:        ToolStockTurnover,
+			Description: "Get goods turnover — receipts and issues over a PERIOD — from the «ОстаткиТоваров» register, the same one stock_balance reads as of a date. Use it to answer 'how much came in and went out', 'what moved this product' and 'which documents changed the stock of this warehouse'. Dimensions (group_by): warehouse, product, doc_type (kind of document that made the movement: sales invoice, retail receipt, purchase invoice, transfer, stocktaking, production, ...; returned as {id,label,type}, id being the document's metadata name) and document (the document itself, returned as {id,label,type,number,date,comment}). Default: warehouse + product. Measures: qty_in (receipts), qty_out (issues, positive), qty_net = qty_in − qty_out, i.e. the change of the balance over the period; amount_in, amount_out, amount_net are the same movements at PURCHASE COST (себестоимость партий) and require the mcp:report:cost permission (omitted from this enum otherwise). Default: the three qty measures. HOW MOVEMENTS ARE RECORDED: a customer return is a NEGATIVE ISSUE — it lowers qty_out (which can go below zero) and does not appear in qty_in; a transfer is an issue from one warehouse and a receipt to another, so without the warehouse dimension or filter it inflates both qty_in and qty_out while qty_net stays correct. For revenue use sales_report, not this tool. Opening and closing balances are not returned — take them from stock_balance on the period's edges. Totals cover the returned rows only: when top cuts the list, they are not the totals of the whole period. By document over a long period the result is large — narrow it by product or warehouse. Requires the mcp:report:stock permission; without production access, materials and production warehouses are excluded as everywhere else.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"period": map[string]any{
+						"type":        "object",
+						"description": "Report period",
+						"properties": map[string]any{
+							"from": map[string]any{"type": "string", "format": "date", "description": "Start date (YYYY-MM-DD)"},
+							"to":   map[string]any{"type": "string", "format": "date", "description": "End date (YYYY-MM-DD), inclusive"},
+						},
+						"required": []string{"from", "to"},
+					},
+					"filters": map[string]any{
+						"type":                 "object",
+						"description":          "Optional filters",
+						"additionalProperties": false,
+						"properties": map[string]any{
+							"product_ids": map[string]any{
+								"type":        "array",
+								"items":       map[string]any{"type": "string"},
+								"description": "Filter by product IDs (from resolve_product; with production access also from resolve_material). Leaf or group UUIDs — applied as IN HIERARCHY.",
+							},
+							"warehouse_ids": map[string]any{
+								"type":        "array",
+								"items":       map[string]any{"type": "string"},
+								"description": "Filter by warehouse IDs (from resolve_warehouse).",
+							},
+							"firm_ids": map[string]any{
+								"type":        "array",
+								"items":       map[string]any{"type": "string"},
+								"description": "Filter by firm (legal entity) IDs from resolve_firm. In multi-company databases the key may be limited to a subset of firms; omitting this filter means all firms the key is allowed to see.",
+							},
+						},
+					},
+					"group_by": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string", "enum": []string{"warehouse", "product", "doc_type", "document"}},
+						"description": "Group results by dimensions (default: warehouse, product)",
+					},
+					"measures": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string", "enum": []string{"qty_in", "qty_out", "qty_net", "amount_in", "amount_out", "amount_net"}},
+						"description": "Measures to include (default: qty_in, qty_out, qty_net)",
+					},
+					"top": map[string]any{
+						"type":        "integer",
+						"description": "Limit number of rows returned",
+					},
+					"sort": map[string]any{
+						"type":        "array",
+						"description": "Sort order (sort.field must be a selected dimension or measure; default: the first selected measure, desc)",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{

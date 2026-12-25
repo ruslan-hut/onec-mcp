@@ -586,7 +586,8 @@ Get available tools and their JSON schemas.
 >    for tokens carrying `mcp:admin:eventlog`, the data tools (`document_card`,
 >    `register_records`, `catalog_item`, `jobs_status`) only for `mcp:admin:data`, `query` only
 >    for `mcp:admin:query`. Without `mcp:report:cost` the cost-valued measures are also stripped from the schemas:
->    `sales_report` `cost` / `profit` / `margin`, `stock_balance` `amount`, `goods_in_transit`
+>    `sales_report` `cost` / `profit` / `margin`, `stock_balance` `amount`, `stock_turnover`
+>    `amount_in` / `amount_out` / `amount_net`, `goods_in_transit`
 >    `amount` / `amount_in_currency`; without `mcp:report:prices` — `sales_report` `list_amount` /
 >    `discount_amount` / `discount_pct`. With the static MCP token there is no scope filtering.
 > 2. **By the database's capabilities profile** (published by 1C in `GET /mcp/health`, see
@@ -802,6 +803,27 @@ from a supply problem. A day counts as out of stock when the end-of-day balance 
 Items never stocked are excluded. A SKU out of stock for the **entire** period (it dropped to zero
 before the window) has no rows at all — combine with `resolve_product` status to spot active items
 with zero availability.
+
+### `stock_turnover`
+
+Goods receipts and issues over a **period** from the «ОстаткиТоваров» register — the one
+`stock_balance` reads as of a date. Requires **`mcp:report:stock`**.
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `period.from` / `period.to` | string | Yes | Period bounds (YYYY-MM-DD), inclusive. |
+| `filters.product_ids` | array | No | Product UUIDs; leaf or group — IN HIERARCHY. |
+| `filters.warehouse_ids` | array | No | Warehouse UUIDs. |
+| `filters.firm_ids` | array | No | Firm (legal entity) UUIDs from `resolve_firm`. Omit = all firms the key may see. |
+| `group_by` | array | No | `warehouse`, `product`, `doc_type`, `document` (default: `warehouse`, `product`). `doc_type` is returned as `{id,label,type}` with the document's metadata name in `id`; `document` as `{id,label,type,number,date,comment}`. |
+| `measures` | array | No | `qty_in`, `qty_out` (positive), `qty_net` (= in − out) — the default; `amount_in`, `amount_out`, `amount_net` — the same at purchase cost, require `mcp:report:cost`. |
+| `top` | integer | No | Limit rows. `totals` cover the returned rows only. |
+| `sort` | array | No | `[{field, dir}]` (default: the first selected measure, desc). |
+
+A customer return is recorded as a **negative issue**: it lowers `qty_out` and is absent from
+`qty_in`. A transfer is an issue from one warehouse and a receipt to another, so without a
+warehouse dimension or filter it counts in both `qty_in` and `qty_out`; `qty_net` stays correct.
+An unknown `group_by` or `measures` value is a 400.
 
 ### `stock_reserves`
 
@@ -1120,7 +1142,7 @@ the customer's default price type (`Контрагенты.ТипЦеныПри�
 
 Ten tools gated by the **`mcp:report:cost`** scope — the same permission that unlocks the
 cost-valued measures of other tools: `cost` / `profit` / `margin` of `sales_report`, `amount` of
-`stock_balance`, `amount` / `amount_in_currency` of `goods_in_transit`. A bill of materials is the product's
+`stock_balance`, `amount_*` of `stock_turnover`, `amount` / `amount_in_currency` of `goods_in_transit`. A bill of materials is the product's
 recipe and the production reports expose the cost of raw material in every item, so they carry
 the same sensitivity as purchase prices.
 
